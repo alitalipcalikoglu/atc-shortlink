@@ -13,7 +13,7 @@ A crash loses at most the unflushed rows (about a second of detail), never a cou
 
 ## Roll-up
 
-Once an hour rows older than `CLICK_RAW_DAYS` (default 30), counted in whole days, are aggregated into one row per link and day (`clicks`, `bots`, unique `visitors` of that day) and deleted. `GET /v1/links/:code/stats?days=90` then adds the rolled-up days to the raw ones:
+Once an hour rows older than `CLICK_RAW_DAYS` (default 30), counted in whole days, are aggregated into one row per link and day (`clicks`, `bots`, unique `visitors` of that day) and deleted. `GET /v1/links/:code/stats?days=90` and the overview's `topLinks` then add the rolled-up days to the raw ones (rolled-up days are whole UTC days, so the first, partial day of a window contributes raw rows only):
 
 ```json
 { "clicks": 1840, "visitors": 902, "bots": 61,

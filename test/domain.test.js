@@ -138,3 +138,21 @@ test('QrCode: versions, SVG and PNG output, length limit', () => {
   assert.equal(new QrCode('x'.repeat(213)).version, 10);
   assert.throws(() => new QrCode('x'.repeat(214)), QrTooLongError);
 });
+
+test('LinkService: tag filter escapes LIKE wildcards; a link deleted between the counted hit and the read is a 404, not a crash', () => {
+  const { service, links } = testService();
+  const now = 1_700_000_000_000;
+  service.create({ url: 'https://example.com/a', slug: 'pct', tags: ['100%'] }, 'shop', now);
+  service.create({ url: 'https://example.com/b', slug: 'plain', tags: ['100x'] }, 'shop', now + 1);
+  service.create({ url: 'https://example.com/c', slug: 'under', tags: ['a_b'] }, 'shop', now + 2);
+  service.create({ url: 'https://example.com/d', slug: 'other', tags: ['axb'] }, 'shop', now + 3);
+  const codes = (/** @type {string} */ tag) => service.list({ tag }, { limit: 10 }).items.map((l) => l.code).sort();
+  assert.deepEqual(codes('100%'), ['pct'], '% is a literal, not a wildcard');
+  assert.deepEqual(codes('a_b'), ['under'], '_ is a literal, not a wildcard');
+  assert.deepEqual(codes('100'), [], 'no partial match');
+
+  service.create({ url: 'https://example.com/x', slug: 'racy' }, 'shop', now + 4);
+  const hit = links.hitIfActive.bind(links);
+  links.hitIfActive = (code, at) => { const ok = hit(code, at); links.remove('racy'); return ok; };
+  assert.throws(() => service.follow('racy', { ip: '203.0.113.1', userAgent: 'Mozilla/5.0 (Macintosh) Chrome/130' }, now + 5), (e) => e instanceof LinkError && e.code === 'LINK_NOT_FOUND');
+});

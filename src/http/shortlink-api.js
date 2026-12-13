@@ -131,8 +131,9 @@ export class ShortlinkApi {
       errorResponseBuilder: (_request, context) => Object.assign(new Error(`rate limit exceeded, retry in ${context.after}`), { statusCode: 429, code: 'RATE_LIMITED' }),
     });
     const s = this.service;
-    const read = { preHandler: ApiKeyAuth.require('read') };
-    const write = { preHandler: ApiKeyAuth.require('write') };
+    // Role before body validation: a caller without the role learns nothing about the schema (403, not 400).
+    const read = { preValidation: ApiKeyAuth.require('read') };
+    const write = { preValidation: ApiKeyAuth.require('write') };
     const code = (/** @type {FastifyRequest} */ r) => /** @type {{ code: string }} */ (r.params).code;
 
     api.post('/links', { config: { idempotent: true, audit: AuditClient.route('atc-shortlink.link.create', (_r, b) => ({ type: 'link', id: b.link.code })) }, ...write, schema: { body: Schemas.create } }, async (request, reply) => {

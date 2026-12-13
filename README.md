@@ -105,6 +105,7 @@ Behind a reverse proxy set `TRUST_PROXY=true`; deny `/v1/` and `/metrics` on the
 ## Security notes
 
 - Destination URLs must be absolute `http(s)`, without credentials, not the service's own host, not in `BLOCKED_HOSTS`. The service never fetches destinations.
+- A destination on the service's own host (`PUBLIC_BASE_URL`) is refused as a loop; list any other name the service answers on (an internal hostname, a second domain) in `BLOCKED_HOSTS` to refuse those too.
 - Optional malicious-URL check: with `SAFE_BROWSING_API_KEY` set, every new or changed destination (single, batch, `PATCH`) is looked up in the Google Safe Browsing Lookup API (v4: malware, social engineering, unwanted software) and refused with `400 URL_UNSAFE`. The check is fail-open: a timeout (`SAFE_BROWSING_TIMEOUT_MS`, default 3000) or API error accepts the URL and logs it, counted in `shortlink_safe_browsing_failures_total`. The destination URLs are sent to Google; leave the key empty if that is not acceptable. Links created earlier are not rechecked.
 - Redirect targets come only from the database; the `Location` header is never built from request input.
 - Preview and QR responses carry strict `Content-Security-Policy` (`default-src 'none'`, QR SVG sandboxed); all responses `X-Content-Type-Options: nosniff`; API responses `Cache-Control: no-store`.

@@ -196,7 +196,9 @@ export class LinkService {
     const claimed = this.links.hitIfActive(code, now);
     if (!claimed) throw LinkService.#followFailure(this.links.byCode(code), now);
     this.clicks.record({ code, at: now, visitor: this.visitor.hash(hit.ip, hit.userAgent), referrer: Visitor.referrerHost(hit.referer, this.options.publicHost), device });
-    const row = /** @type {LinkRow} */ (this.links.byCode(code));
+    const row = this.links.byCode(code);
+    // Deleted between the counted hit and this read (another request): a 404, not a crash.
+    if (!row) throw new LinkError('LINK_NOT_FOUND', 'link not found');
     return { url: row.url, permanent: row.permanent === 1 };
   }
 

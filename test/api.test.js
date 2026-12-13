@@ -94,6 +94,8 @@ test('API: validation errors', async (t) => {
   const post = (/** @type {object} */ payload) => app.inject({ method: 'POST', url: '/v1/links', headers: bearer(RW_KEY), payload });
   let r = await post({});
   assert.equal(json(r).error.code, 'VALIDATION_FAILED');
+  const denied = await app.inject({ method: 'POST', url: '/v1/links', headers: bearer(READ_KEY), payload: {} });
+  assert.deepEqual([denied.statusCode, json(denied).error.code], [403, 'FORBIDDEN'], 'the role is checked before the body: a reader learns nothing about the schema');
   r = await post({ url: 'https://example.com', slug: 'a' });
   assert.equal(json(r).error.code, 'VALIDATION_FAILED');
   r = await post({ url: 'https://example.com', extra: 1 });
@@ -247,6 +249,8 @@ test('click roll-up: rows older than the raw window become one row per link and 
   assert.deepEqual([stats.clicks, stats.bots, stats.byDay.map((/** @type {any} */ d) => [d.clicks, d.visitors])], [6, 1, [[3, 2], [1, 1], [1, 1]]], 'totals include the rolled-up days; the day list is complete');
   m.run(base + 5_000); // nothing left to roll up
   assert.equal(JSON.parse((await app.inject({ url: '/v1/links/rolled/stats?days=60', headers: bearer(RW_KEY) })).body).clicks, 6);
+  const top = JSON.parse((await app.inject({ url: '/v1/stats?days=60', headers: bearer(RW_KEY) })).body).topLinks;
+  assert.deepEqual(top.filter((/** @type {any} */ l) => l.code === 'rolled').map((/** @type {any} */ l) => l.clicks), [5], 'topLinks counts the rolled-up days too (bots excluded)');
   const later = new Maintenance({ clicks, log: /** @type {any} */ ({ info() {}, error() {} }), options: { clickRetentionDays: 10, clickRawDays: 5 } });
   later.run(base + 5_000);
   assert.equal(JSON.parse((await app.inject({ url: '/v1/links/rolled/stats?days=60', headers: bearer(RW_KEY) })).body).clicks, 1, 'days past the retention are gone');

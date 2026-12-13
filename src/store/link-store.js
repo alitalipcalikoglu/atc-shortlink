@@ -26,7 +26,12 @@ export class LinkStore {
         COUNT(*) AS total,
         SUM(CASE WHEN enabled = 1 AND (expires_at IS NULL OR expires_at > ?) AND (max_clicks IS NULL OR clicks < max_clicks) THEN 1 ELSE 0 END) AS active,
         SUM(clicks) AS clicks FROM links`),
-      top: db.prepare(`SELECT l.code, l.url, COUNT(c.id) AS n FROM clicks c JOIN links l ON l.code = c.code WHERE c.at >= ? AND c.device <> 'bot' GROUP BY l.code ORDER BY n DESC LIMIT ?`),
+      // Raw rows plus the rolled-up days (`click_days`), so a window longer than CLICK_RAW_DAYS does not undercount.
+      top: db.prepare(`SELECT l.code, l.url, SUM(t.n) AS n FROM (
+          SELECT code, COUNT(*) AS n FROM clicks WHERE at >= ? AND device <> 'bot' GROUP BY code
+          UNION ALL
+          SELECT code, SUM(clicks) AS n FROM click_days WHERE day >= ? GROUP BY code
+        ) t JOIN links l ON l.code = t.code GROUP BY l.code ORDER BY n DESC, l.code LIMIT ?`),
     };
     /** @type {Map<string, import('node:sqlite').StatementSync>} */
     this.cache = new Map();
@@ -95,7 +100,7 @@ export class LinkStore {
       const like = `%${f.q.replace(/[\\%_]/g, (m) => `\\${m}`)}%`;
       params.push(like, like);
     }
-    if (f.tag !== undefined) { where.push('tags LIKE ?'); params.push(`%${JSON.stringify(f.tag)}%`); }
+    if (f.tag !== undefined) { where.push('tags LIKE ? ESCAPE \'\\\''); params.push(`%${JSON.stringify(f.tag).replace(/[\\%_]/g, (m) => `\\${m}`)}%`); }
     if (f.createdBy !== undefined) { where.push('created_by = ?'); params.push(f.createdBy); }
     switch (f.status) {
       case 'active': where.push('enabled = 1 AND (expires_at IS NULL OR expires_at > ?) AND (max_clicks IS NULL OR clicks < max_clicks)'); params.push(now); break;
@@ -123,6 +128,8 @@ export class LinkStore {
    * @param {number} limit
    */
   top(since, limit) {
-    return /** @type {{ code: string, url: string, n: number }[]} */ (this.stmt.top.all(since, limit)).map((r) => ({ code: r.code, url: r.url, clicks: Number(r.n) }));
+    // Rolled-up days are whole days: the first partial day of the window is counted from raw rows only, as in ClickStore.stats.
+    const dayFrom = Math.ceil(since / 86_400_000) * 86_400_000;
+    return /** @type {{ code: string, url: string, n: number }[]} */ (this.stmt.top.all(since, dayFrom, limit)).map((r) => ({ code: r.code, url: r.url, clicks: Number(r.n) }));
   }
 }
