@@ -1,3 +1,4 @@
+import { ApiKeyAuth as CoreApiKeyAuth } from '@atc-web/atc-service-core/auth';
 import { ConfigError, EnvReader, parseApiKeys, parseAudit } from '@atc-web/atc-service-core/config';
 
 /** @typedef {import('./types.js').ApiKey} ApiKey */
@@ -55,12 +56,13 @@ export class Config {
     const keyPath = r.optional('TLS_KEY_PATH');
     if (Boolean(certPath) !== Boolean(keyPath)) throw new ConfigError('TLS_CERT_PATH and TLS_KEY_PATH must be set together');
 
-    const publicBaseUrl = Config.#origin(r.required('PUBLIC_BASE_URL'), 'PUBLIC_BASE_URL');
+    // https only; http needs ALLOW_INSECURE_URLS=true (a local install), see EnvReader#url.
+    const publicBaseUrl = Config.#origin(r.url('PUBLIC_BASE_URL', { required: true }), 'PUBLIC_BASE_URL');
     const hashSecret = r.required('HASH_SECRET');
     if (hashSecret.length < Config.MIN_SECRET_LENGTH) throw new ConfigError(`HASH_SECRET must be at least ${Config.MIN_SECRET_LENGTH} characters`);
 
     return new Config({
-      port: r.integer('PORT', 3006, { min: 0, max: 65535 }),
+      port: r.port('PORT', 3006),
       host: r.optional('HOST') || '0.0.0.0',
       logLevel: r.optional('LOG_LEVEL') || 'info',
       trustProxy: r.boolean('TRUST_PROXY', false),
@@ -111,7 +113,7 @@ export class Config {
    * @returns {ApiKey[]}
    */
   static #parseApiKeys(raw) {
-    return parseApiKeys(raw, 'SHORTLINK_API_KEYS', { roles: ['read', 'write', 'readwrite'], minSecretLength: Config.MIN_SECRET_LENGTH, roleErrorMessage: () => 'must be read, write or readwrite' })
+    return parseApiKeys(raw, 'SHORTLINK_API_KEYS', { roles: [...CoreApiKeyAuth.ROLES], minSecretLength: Config.MIN_SECRET_LENGTH })
       .map(({ id, secret, role }) => ({ id, secret, role: /** @type {KeyRole} */ (role) }));
   }
 }

@@ -41,7 +41,7 @@ npm run typecheck
 - **Preview**: `/<code>+` is a script-free HTML page showing the destination, dates and QR before following. Not counted as a click.
 - **Clicks** store time, referrer host, device class and `HMAC(HASH_SECRET, ip + user agent)`; never the address or agent. Bot-like agents are logged as `bot`, do not increment the counter and do not consume `maxClicks`.
 - **QR**: `/<code>/qr` (public, SVG or PNG) and `/v1/qr?text=` (any text, up to 213 bytes). Strong ETag, one-day cache.
-- **Keys** are `id:secret[:role]`; the id becomes `createdBy`. Roles `read`, `write`, `readwrite`.
+- **Keys** are `id:secret[:role]`; the id becomes `createdBy`. The platform roles `read`, `write`, `readwrite` (default), `admin` (does everything `readwrite` does); a key without the role gets `403 FORBIDDEN` before the body is validated.
 
 ## Boundaries
 
@@ -72,7 +72,7 @@ Errors are JSON: `{ "error": { "code", "message", "details?" } }`.
 | GET | `/v1/stats` | read | `days` (default 7): link counts, clicks in window, top links. |
 | GET | `/metrics` | read | Prometheus text. |
 
-Error codes: `LINK_NOT_FOUND`, `LINK_GONE`, `SLUG_TAKEN`, `SLUG_RESERVED`, `INVALID_URL`, `HOST_BLOCKED`, `INVALID_EXPIRY`, `QR_TOO_LONG`, `INVALID_CURSOR`, `VALIDATION_FAILED`, `UNAUTHORIZED`, `FORBIDDEN`, `RATE_LIMITED`.
+Error codes: `VALIDATION_FAILED`, `SLUG_RESERVED`, `INVALID_URL`, `HOST_BLOCKED`, `URL_UNSAFE`, `INVALID_EXPIRY`, `QR_TOO_LONG`, `INVALID_CURSOR` (400); `UNAUTHORIZED` (401); `FORBIDDEN` (403); `LINK_NOT_FOUND`, `NOT_FOUND` (404); `SLUG_TAKEN`, `IDEMPOTENCY_MISMATCH`, `IDEMPOTENCY_IN_PROGRESS` (409); `LINK_GONE` (410); `RATE_LIMITED` (429). Full contract: [openapi.yaml](openapi.yaml).
 
 ### From a backend
 

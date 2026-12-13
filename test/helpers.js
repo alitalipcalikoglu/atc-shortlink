@@ -16,6 +16,7 @@ export const BASE = 'https://s.test';
 export function testEnv(overrides = {}) {
   return {
     PORT: '0',
+    ALLOW_EPHEMERAL_PORT: 'true',
     SHORTLINK_API_KEYS: `shop:${RW_KEY},console:${READ_KEY}:read,worker:${WRITE_KEY}:write`,
     PUBLIC_BASE_URL: BASE,
     HASH_SECRET: 'h'.repeat(40),

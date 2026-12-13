@@ -18,9 +18,14 @@ test('Config: rejects bad input', () => {
   const bad = (/** @type {Record<string,string>} */ o, /** @type {RegExp} */ re) => assert.throws(() => Config.fromEnv(testEnv(o)), (e) => e instanceof ConfigError && re.test(e.message));
   bad({ SHORTLINK_API_KEYS: '' }, /SHORTLINK_API_KEYS is required/);
   bad({ SHORTLINK_API_KEYS: 'shop:short' }, /at least 32/);
-  bad({ SHORTLINK_API_KEYS: `a:${'a'.repeat(40)}:admin` }, /read, write or readwrite/);
+  bad({ SHORTLINK_API_KEYS: `a:${'a'.repeat(40)}:owner` }, /must be one of/);
+  bad({ PORT: '0', ALLOW_EPHEMERAL_PORT: '' }, /ALLOW_EPHEMERAL_PORT/);
+  bad({ PUBLIC_BASE_URL: 'http://s.local' }, /ALLOW_INSECURE_URLS/);
+  assert.deepEqual(Config.fromEnv(testEnv({ SHORTLINK_API_KEYS: `ops:${'z'.repeat(40)}:admin` })).apiKeys.map((k) => k.role), ['admin'], 'admin is a role');
+  assert.equal(Config.fromEnv(testEnv({ PUBLIC_BASE_URL: 'http://s.local', ALLOW_INSECURE_URLS: 'true' })).publicBaseUrl, 'http://s.local');
   bad({ PUBLIC_BASE_URL: 'https://s.test/path' }, /bare origin/);
-  bad({ PUBLIC_BASE_URL: 'ftp://s.test' }, /bare origin/);
+  bad({ PUBLIC_BASE_URL: 'ftp://s.test' }, /must use https/);
+  bad({ PUBLIC_BASE_URL: 'https://s.test/path' }, /bare origin/);
   bad({ HASH_SECRET: 'short' }, /HASH_SECRET must be at least 32/);
   bad({ CODE_LENGTH: '3' }, /must be >= 4/);
   bad({ TLS_CERT_PATH: '/x.pem' }, /must be set together/);

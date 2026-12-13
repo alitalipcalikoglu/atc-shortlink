@@ -199,7 +199,7 @@ export class ShortlinkApi {
   /** @param {FastifyInstance} ops */
   #registerMetrics(ops) {
     ops.addHook('onRequest', this.auth.hook);
-    ops.get('/metrics', { logLevel: 'warn', preHandler: ApiKeyAuth.require('read') }, async (_request, reply) => {
+    ops.get('/metrics', { logLevel: 'warn', preValidation: ApiKeyAuth.require('read') }, async (_request, reply) => {
       const now = Date.now();
       const c = this.links.counts(now);
       reply.type('text/plain; version=0.0.4; charset=utf-8');

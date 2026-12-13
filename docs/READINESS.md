@@ -27,7 +27,7 @@ Engine: SQLite via `node:sqlite`'s `DatabaseSync` (`src/db.js`), WAL journal mod
 NORMAL`, `busy_timeout = 5000`, foreign keys on. File location: `DB_PATH`, default
 `./data/shortlink.db` (Docker image sets `/data/shortlink.db`).
 
-Schema (one migration block, `Database.MIGRATIONS[0]`):
+Schema (2 migrations: v1 the tables below, v2 the `click_days` daily roll-up):
 - `links` — one row per short code: `code` (PK), `url`, `permanent`, `enabled`, `expires_at`,
   `max_clicks`, `clicks` (counter), `last_click_at`, `tags` (JSON), `note`, `created_by`,
   `created_at`, `updated_at`; indexes `links_created(created_at DESC, code)` (keyset pagination) and
@@ -39,8 +39,7 @@ Schema (one migration block, `Database.MIGRATIONS[0]`):
 Migration mechanism: identical pattern to `atc-flags` — `Database.MIGRATIONS` is an ordered array of
 SQL blocks gated by `PRAGMA user_version`, each applied in its own transaction. Fresh install: file
 created, all migrations run from `user_version = 0`. Upgrade: only migrations beyond the stored
-`user_version` run; today there is exactly one, so both cases behave the same. No down-migration
-mechanism.
+`user_version` run, after snapshotting a database with data. No down-migration mechanism.
 
 ## Health endpoint
 `GET /health` returns `{ status: 'ok' }` unconditionally, no I/O, cannot be slow or fail while the
@@ -49,7 +48,8 @@ process is otherwise alive. Logged at `warn` level.
 ## Readiness endpoint
 `GET /ready` calls `this.db.ping()` (`SELECT 1`), cached for `ShortlinkApi.READY_CACHE_MS =
 10_000`ms — identical mechanism to `atc-flags`. A poll inside the cache window touches nothing; a stale
-cache re-pings and on failure caches `{ ok: false, error }` and the route answers `503`. Safe to
+cache re-pings and on failure caches `{ ok: false, error }` and the route answers `503 { status: 'unavailable',
+error: 'a dependency is not ready' }` (the cause is logged, never returned: the route needs no credentials). Safe to
 poll at any interval: read-only, no mutation, no discarded in-flight work.
 
 ## Graceful shutdown
