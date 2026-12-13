@@ -55,12 +55,16 @@ poll at any interval: read-only, no mutation, no discarded in-flight work.
 ## Graceful shutdown
 `SIGTERM`/`SIGINT` → `Application.shutdown(reason)` (idempotent guard). Order: stop the maintenance
 timer → `await this.app.close()` (Fastify drains in-flight requests, including any redirect
-mid-click-write) → `await this.audit.close()` (stop timer, flush what's buffered) → `this.db.close()`.
-A `30_000`ms unref'd force-exit timer runs in parallel (`process.exit(1)` if shutdown hangs).
-`unhandledRejection` routes through the same graceful path; `uncaughtException` calls
-`process.exit(1)` immediately, skipping drain and final audit flush. PM2 `kill_timeout: 35000`ms in
-`ecosystem.config.cjs` — 5s above the internal 30s force-exit, matching `atc-flags`' configuration
-exactly (same comment, same numbers).
+mid-click-write) → `this.clicks.close()` (last click flush) → `await this.audit.drain({ timeoutMs:
+AUDIT_DRAIN_MS })` (keeps delivering the buffered audit events with backoff until the buffer is empty or
+the budget is spent) → `await this.audit.close()` (one last request per pending batch, no backoff; what
+still fails is lost and logged once) → `this.db.close()`. The force-exit timer is derived, not fixed:
+`Config.forceExitMs` = 5 000 (request drain) + `SAFE_BROWSING_TIMEOUT_MS` (3 000, the outbound call a
+create may wait on) + `CLICK_FLUSH_MS` (1 000) + `AUDIT_DRAIN_MS` (5 000) + 5 000 margin = 19 000 ms by
+default (`process.exit(1)` if shutdown hangs past it). `unhandledRejection` routes through the same
+graceful path and exits 1; `uncaughtException` calls `process.exit(1)` immediately, skipping drain and
+final audit flush. PM2 `kill_timeout: 25000`ms in `ecosystem.config.cjs` stays above the default
+force-exit (`test/shutdown.test.js` checks it).
 
 ## Resource limits
 - `BODY_LIMIT` (env, default `16_384` bytes / 16 KiB — smaller than `atc-flags`' 64 KiB, since link

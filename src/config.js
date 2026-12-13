@@ -18,6 +18,7 @@ export class Config {
     this.trustProxy = v.trustProxy;
     this.tls = v.tls;
     this.audit = v.audit;
+    this.auditDrainMs = v.auditDrainMs;
     this.bodyLimit = v.bodyLimit;
     this.dbPath = v.dbPath;
     this.dbBackupDir = v.dbBackupDir;
@@ -39,6 +40,20 @@ export class Config {
     if (this.clickRawDays > this.clickRetentionDays) throw new ConfigError('CLICK_RAW_DAYS must not exceed CLICK_RETENTION_DAYS');
     Object.freeze(this);
   }
+
+  /** Bound on the database part of the in-flight requests `app.close()` waits for (redirects, list and write calls). */
+  static REQUEST_DRAIN_MS = 5_000;
+  /** Room for the close calls (server, click buffer, database) after the drains. */
+  static SHUTDOWN_MARGIN_MS = 5_000;
+
+  /**
+   * Force-exit budget of a graceful shutdown: the request drain plus the one outbound call a request
+   * may wait on (the Safe Browsing lookup of a create, `SAFE_BROWSING_TIMEOUT_MS`, counted whether or
+   * not the check is enabled so the budget does not shrink when it is turned on), one click flush
+   * (`CLICK_FLUSH_MS`), the audit drain budget and a margin for the close calls. PM2's `kill_timeout`
+   * in `ecosystem.config.cjs` must exceed it.
+   */
+  get forceExitMs() { return Config.REQUEST_DRAIN_MS + this.safeBrowsingTimeoutMs + this.clickFlushMs + this.auditDrainMs + Config.SHUTDOWN_MARGIN_MS; }
 
   /** Host part of the public base URL, lower-case. */
   get publicHost() {
@@ -68,6 +83,7 @@ export class Config {
       trustProxy: r.boolean('TRUST_PROXY', false),
       tls: certPath ? { certPath, keyPath } : null,
       audit: parseAudit(r),
+      auditDrainMs: r.duration('AUDIT_DRAIN_MS', 5_000, { min: 0, max: 60_000 }),
       bodyLimit: r.integer('BODY_LIMIT', 16_384, { min: 1_024 }),
       dbPath: r.optional('DB_PATH') || './data/shortlink.db',
       dbBackupDir: r.optional('DB_BACKUP_DIR') || undefined,

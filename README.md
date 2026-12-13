@@ -100,6 +100,8 @@ Scenario walkthroughs for every feature live in [examples/](examples/README.md).
 
 All settings come from environment variables and are validated at startup. See [.env.example](.env.example). Required: `SHORTLINK_API_KEYS`, `PUBLIC_BASE_URL` (public origin of the short domain), `HASH_SECRET` (≥ 32 chars).
 
+Shutdown budget: `AUDIT_DRAIN_MS` (default `5000`; `30s` and the other duration forms are accepted) is how long the audit backlog may keep being delivered after SIGTERM. The force-exit budget is 5 000 + `SAFE_BROWSING_TIMEOUT_MS` + `CLICK_FLUSH_MS` + `AUDIT_DRAIN_MS` + 5 000 = 19 000 ms by default; PM2's `kill_timeout` (25 000) must stay above it, see [docs/READINESS.md](docs/READINESS.md).
+
 Behind a reverse proxy set `TRUST_PROXY=true`; deny `/v1/` and `/metrics` on the public domain if the management API should not be reachable from the internet.
 
 ## Security notes
