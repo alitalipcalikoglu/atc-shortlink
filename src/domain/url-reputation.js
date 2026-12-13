@@ -1,8 +1,11 @@
+import { LinkError } from './errors.js';
+
 /**
  * Optional malicious-URL check against the Google Safe Browsing Lookup API (v4). One request per
- * create or batch (up to 500 URLs). Fail-open by design: when the API cannot be asked (timeout,
+ * create or batch (up to 500 URLs). Fail-open by default: when the API cannot be asked (timeout,
  * network, quota), the URLs are accepted and the failure is logged, so a third-party outage never
- * stops link creation. `BLOCKED_HOSTS` stays the hard, local block list.
+ * stops link creation. With `SAFE_BROWSING_FAIL_CLOSED=true` the same failure refuses the write
+ * instead (`503 URL_CHECK_UNAVAILABLE`). `BLOCKED_HOSTS` stays the hard, local block list.
  */
 export class UrlReputation {
   static ENDPOINT = 'https://safebrowsing.googleapis.com/v4/threatMatches:find';
@@ -16,8 +19,10 @@ export class UrlReputation {
    * @param {{ warn: (obj: object, msg: string) => void }} o.log
    * @param {typeof fetch} [o.fetch]
    * @param {string} [o.endpoint]
+   * @param {boolean} [o.failClosed]  Refuse instead of accepting when the API cannot be asked.
    */
-  constructor({ apiKey, timeoutMs, log, fetch: fetchImpl = fetch, endpoint = UrlReputation.ENDPOINT }) {
+  constructor({ apiKey, timeoutMs, log, fetch: fetchImpl = fetch, endpoint = UrlReputation.ENDPOINT, failClosed = false }) {
+    this.failClosed = failClosed;
     this.apiKey = apiKey;
     this.timeoutMs = timeoutMs;
     this.log = log;
@@ -52,7 +57,8 @@ export class UrlReputation {
       this.flagged += out.size;
     } catch (err) {
       this.failures += 1;
-      this.log.warn({ err: err instanceof Error ? err.message : String(err), urls: unique.length }, 'safe browsing check failed; urls accepted unchecked');
+      this.log.warn({ err: err instanceof Error ? err.message : String(err), urls: unique.length, failClosed: this.failClosed }, this.failClosed ? 'safe browsing check failed; write refused (SAFE_BROWSING_FAIL_CLOSED)' : 'safe browsing check failed; urls accepted unchecked');
+      if (this.failClosed) throw new LinkError('URL_CHECK_UNAVAILABLE', 'the url reputation check is unavailable; try again later');
     }
     return out;
   }

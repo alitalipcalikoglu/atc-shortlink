@@ -35,7 +35,7 @@ test('API: /v1/info', async (t) => {
   assert.equal(info.service, 'atc-shortlink');
   assert.equal(info.version, PACKAGE_VERSION);
   assert.equal(info.apiVersion, 'v1');
-  assert.deepEqual(info.capabilities, ['qr-codes', 'click-limits']);
+  assert.deepEqual(info.capabilities, ['qr-codes', 'click-limits', 'utm', 'targeting', 'custom-domains', 'password-links', 'interstitial', 'click-export', 'dedupe']);
   assert.equal(typeof info.schemaVersion, 'number');
   assert.equal(typeof info.serviceCore, 'string');
 });
@@ -59,14 +59,15 @@ test('API: create, redirect, preview, head, gone states, delete', async (t) => {
   assert.equal(res.statusCode, 302);
   assert.equal(res.headers.location, 'https://example.com/landing?utm=x');
   assert.equal(res.headers['cache-control'], 'private, max-age=0, no-cache');
-  assert.equal((await app.inject({ method: 'HEAD', url: '/promo', headers: UA })).statusCode, 302);
+  const head = await app.inject({ method: 'HEAD', url: '/promo', headers: UA });
+  assert.deepEqual([head.statusCode, head.headers.location], [302, 'https://example.com/landing?utm=x']);
   res = await app.inject({ url: '/promo+' });
   assert.equal(res.statusCode, 200);
   assert.match(String(res.headers['content-type']), /text\/html/);
   assert.match(res.body, /https:\/\/example\.com\/landing\?utm=x/);
   assert.match(res.body, /Continue to example\.com/);
   assert.match(String(res.headers['content-security-policy']), /default-src 'none'/);
-  assert.equal((await app.inject({ url: '/v1/links/promo', headers: bearer(READ_KEY) })).json().link.clicks, 2);
+  assert.equal((await app.inject({ url: '/v1/links/promo', headers: bearer(READ_KEY) })).json().link.clicks, 1, 'regression: HEAD /:code answers like GET but does not count a click');
 
   res = await app.inject({ method: 'PATCH', url: '/v1/links/promo', headers: bearer(RW_KEY), payload: { permanent: true } });
   assert.equal(json(res).link.permanent, true);

@@ -3,6 +3,7 @@ import { AuditClient } from '@atc-web/atc-service-core/audit';
 import { readServiceVersion } from '@atc-web/atc-service-core/fastify';
 import { Lifecycle } from '@atc-web/atc-service-core/lifecycle';
 import { Database } from './db.js';
+import { ClickWebhooks } from './domain/click-webhooks.js';
 import { UrlReputation } from './domain/url-reputation.js';
 import { LinkService } from './domain/link-service.js';
 import { Visitor } from './domain/visitor.js';
@@ -24,10 +25,12 @@ export class Application {
     this.db = new Database(config.dbPath, { backupDir: config.dbBackupDir });
     this.links = new LinkStore(this.db);
     this.clicks = new ClickStore(this.db);
+    this.webhooks = new ClickWebhooks({ ...config.clickWebhook, allowInsecure: config.allowInsecureUrls, log: /** @type {any} */ (console) });
     this.service = new LinkService({
       db: this.db, links: this.links, clicks: this.clicks, visitor: new Visitor(config.hashSecret),
-      reputation: config.safeBrowsingApiKey ? new UrlReputation({ apiKey: config.safeBrowsingApiKey, timeoutMs: config.safeBrowsingTimeoutMs, log: /** @type {any} */ (console) }) : null,
-      options: { codeLength: config.codeLength, publicHost: config.publicHost, blockedHosts: config.blockedHosts, maxUrlLength: config.maxUrlLength, defaultPermanent: config.defaultPermanent },
+      reputation: config.safeBrowsingApiKey ? new UrlReputation({ apiKey: config.safeBrowsingApiKey, timeoutMs: config.safeBrowsingTimeoutMs, failClosed: config.safeBrowsingFailClosed, log: /** @type {any} */ (console) }) : null,
+      webhooks: this.webhooks.enabled ? this.webhooks : null,
+      options: { codeLength: config.codeLength, publicHost: config.publicHost, publicHosts: config.allHosts, blockedHosts: config.blockedHosts, maxUrlLength: config.maxUrlLength, defaultPermanent: config.defaultPermanent },
     });
     /** @type {import('fastify').FastifyInstance|null} */
     this.app = null;
@@ -56,8 +59,10 @@ export class Application {
     const app = await api.build();
     this.app = app;
     if (this.service.reputation) this.service.reputation.log = app.log.child({ component: 'safe-browsing' });
+    this.webhooks.log = app.log.child({ component: 'click-webhooks' });
     this.maintenance = new Maintenance({ clicks: this.clicks, log: app.log.child({ component: 'maintenance' }), options: { clickRetentionDays: config.clickRetentionDays, clickRawDays: config.clickRawDays } });
     this.clicks.start(config.clickFlushMs);
+    this.webhooks.start();
     const { shutdown } = Lifecycle.install({
       // Order and budget: core README "Shutdown order"; forceExitMs is derived in Config, kill_timeout in ecosystem.config.cjs exceeds it.
       forceExitMs: config.forceExitMs,
@@ -66,6 +71,7 @@ export class Application {
         () => this.maintenance?.stop(),
         () => this.app?.close(),
         () => this.clicks.close(),
+        () => this.webhooks.stop(),
         async () => { const left = await this.audit.drain({ timeoutMs: config.auditDrainMs }); if (left.pending) app.log.warn(left, 'audit backlog not delivered within AUDIT_DRAIN_MS; the remaining events are lost'); },
         () => this.audit.close(),
         () => this.db.close(),

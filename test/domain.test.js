@@ -70,7 +70,7 @@ test('LinkService: follow records clicks, bots do not consume the limit, gone st
   const now = 1_700_000_000_000;
   const l = service.create({ url: 'https://example.com/x', slug: 'limited', maxClicks: 2 }, 'shop', now);
   const human = { ip: '203.0.113.1', userAgent: 'Mozilla/5.0 (Macintosh) Chrome/130', referer: 'https://news.example/p' };
-  assert.deepEqual(service.follow('limited', human, now + 1), { url: 'https://example.com/x', permanent: false });
+  assert.deepEqual(service.follow('limited', human, now + 1), { url: 'https://example.com/x', permanent: false, targetIndex: null, split: false, interstitial: false });
   service.follow('limited', { ip: '203.0.113.9', userAgent: 'Twitterbot/1.0' }, now + 2);
   service.follow('limited', { ...human, ip: '203.0.113.2' }, now + 3);
   assert.equal(service.get('limited').clicks, 2, 'bot hit not counted');
@@ -122,7 +122,7 @@ test('LinkService: update, remove, list with filters and cursor, overview', () =
   const o = service.overview(7, now + 30);
   assert.deepEqual(o.links, { total: 4, active: 3, clicks: 1 });
   assert.equal(o.clicksInWindow, 1);
-  assert.deepEqual(o.topLinks, [{ code: 'link0', url: 'https://example.com/p0', clicks: 1 }]);
+  assert.deepEqual(o.topLinks, [{ code: 'link0', url: 'https://example.com/p0', domain: null, clicks: 1 }]);
 });
 
 test('QrCode: versions, SVG and PNG output, length limit', () => {

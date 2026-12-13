@@ -37,4 +37,4 @@ One event per completed write request, `outcome: "success"` for 2xx, `outcome: "
 }
 ```
 
-`meta` carries the request patch or a summary (counts) where useful; secrets never appear in it. Query the audit service by `source=atc-shortlink`, `actionPrefix=atc-shortlink.` or by target to reconstruct what happened to an entity.
+`meta` carries the request patch or a summary (counts) where useful; secrets never appear in it (a link password in a patch is recorded as `"[set]"`, or `null` when removed). Query the audit service by `source=atc-shortlink`, `actionPrefix=atc-shortlink.` or by target to reconstruct what happened to an entity.

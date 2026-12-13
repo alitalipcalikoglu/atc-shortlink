@@ -15,9 +15,9 @@ referrer-policy: no-referrer-when-downgrade
 
 `302` links are re-resolved on every visit, so edits and disabling take effect immediately and every visit is counted. `permanent: true` links answer `301` with `cache-control: public, max-age=300` (`PERMANENT_CACHE_SEC`, default 5 minutes; `0` sends `no-cache`): faster for visitors, but browsers and CDNs stop asking the service for that long, so counts under-report and edits, disabling and expiry reach cached visitors only after it.
 
-`HEAD` behaves like `GET` (same status and `Location`) and is counted like a visit; link checkers usually identify themselves as bots and are separated in the statistics.
+`HEAD` answers like `GET` (same status and `Location`) but is never counted, never consumes `maxClicks` and never sets a cookie, so link checkers and unfurlers that send `HEAD` first do not inflate the numbers.
 
-Query strings on the short URL are ignored: `/spring?x=1` redirects to the stored destination unchanged.
+Query strings on the short URL are ignored, except `utm_*` parameters under the default `utm: "passthrough"` mode: `/spring?x=1&utm_source=mail` redirects to the stored destination with `utm_source=mail` added. See [utm.md](utm.md) for the other modes.
 
 ## When a link cannot be followed
 

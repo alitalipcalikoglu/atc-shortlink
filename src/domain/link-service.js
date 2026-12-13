@@ -1,4 +1,6 @@
 import { LinkError } from './errors.js';
+import { LinkRouter } from './link-router.js';
+import { PasswordHasher } from './password-hasher.js';
 import { Slug } from './slug.js';
 import { Visitor } from './visitor.js';
 
@@ -18,6 +20,12 @@ import { Visitor } from './visitor.js';
  * @property {string[]} blockedHosts
  * @property {number} maxUrlLength
  * @property {boolean} defaultPermanent
+ * @property {string[]} [publicHosts]  Every host links may be served on, the PUBLIC_BASE_URL host first. Default: [publicHost].
+ */
+
+/**
+ * @typedef {object} Extras  Values computed asynchronously before the synchronous write.
+ * @property {string|null} [passwordHash]  Required when the input carries `password`.
  */
 
 /**
@@ -25,6 +33,20 @@ import { Visitor } from './visitor.js';
  * @property {string} ip
  * @property {string} userAgent
  * @property {string} [referer]
+ * @property {string|null} [country]   From `X-Geo-Country`.
+ * @property {string|null} [lang]      Primary language subtag of `Accept-Language`.
+ * @property {string} [abKey]          The visitor's `sl_ab` cookie value.
+ * @property {URLSearchParams} [query] Query string of the short link request.
+ * @property {string|null} [domain]    Host the request came in on; null = the PUBLIC_BASE_URL host.
+ */
+
+/**
+ * @typedef {object} Resolution
+ * @property {string} url
+ * @property {boolean} permanent
+ * @property {number|null} targetIndex
+ * @property {boolean} split        A weighted A/B draw decided it.
+ * @property {boolean} interstitial
  */
 
 /** Use-cases: create, update, delete, list, resolve for redirect, record clicks, statistics. */
@@ -40,9 +62,12 @@ export class LinkService {
    * @param {Visitor} deps.visitor
    * @param {ServiceOptions} deps.options
    * @param {import('./url-reputation.js').UrlReputation|null} [deps.reputation]  Safe Browsing check; null = off.
+   * @param {import('./click-webhooks.js').ClickWebhooks|null} [deps.webhooks]  Click webhook queue; null = off.
    */
-  constructor({ db, links, clicks, visitor, options, reputation = null }) {
+  constructor({ db, links, clicks, visitor, options, reputation = null, webhooks = null }) {
     this.reputation = reputation;
+    this.webhooks = webhooks;
+    this.hosts = options.publicHosts?.length ? options.publicHosts : [options.publicHost];
     this.db = db;
     this.links = links;
     this.clicks = clicks;
@@ -54,37 +79,85 @@ export class LinkService {
    * @param {LinkInput} input
    * @param {string} createdBy  API key id.
    * @param {number} [now]
+   * @param {Extras} [extras]
    * @returns {LinkRow}
    */
-  create(input, createdBy, now = Date.now()) {
+  create(input, createdBy, now = Date.now(), extras = {}) {
+    return this.createOrReuse(input, createdBy, now, extras).row;
+  }
+
+  /**
+   * Create a link; with `dedupe: true` an active link for the same normalised url on the same
+   * domain is returned instead (the rest of the input is then ignored).
+   * @param {LinkInput} input
+   * @param {string} createdBy
+   * @param {number} [now]
+   * @param {Extras} [extras]
+   * @returns {{ row: LinkRow, deduplicated: boolean }}
+   */
+  createOrReuse(input, createdBy, now = Date.now(), extras = {}) {
     const url = this.#url(input.url);
+    const domain = this.#domain(input.domain);
+    if (input.dedupe) {
+      const existing = this.links.findDuplicate(url, domain, now);
+      if (existing) return { row: existing, deduplicated: true };
+    }
     const expiresAt = LinkService.#expiry(input.expiresAt, now);
+    const utm = LinkRouter.utm(input.utm, input.utmParams);
     const base = {
       url, permanent: (input.permanent ?? this.options.defaultPermanent) ? 1 : 0, enabled: 1, expires_at: expiresAt,
       max_clicks: input.maxClicks ?? null, tags: LinkService.#tags(input.tags), note: input.note ?? null, created_by: createdBy, created_at: now, updated_at: now,
+      utm_mode: utm.mode, utm_params: utm.params, targets: LinkRouter.targets(input.targets, (u) => this.#url(u)), domain,
+      password_hash: LinkService.#passwordHash(input.password, extras), interstitial: input.interstitial ? 1 : 0, webhook_url: this.#webhook(input.webhookUrl),
     };
     if (input.slug !== undefined) {
       if (!Slug.isValid(input.slug)) throw new LinkError('SLUG_RESERVED', 'slug must be 3-64 characters: letters, digits, _ and -, starting with a letter or digit');
       if (Slug.isReserved(input.slug)) throw new LinkError('SLUG_RESERVED', `"${input.slug}" is reserved`);
       if (this.links.byCode(input.slug)) throw new LinkError('SLUG_TAKEN', `"${input.slug}" is already in use`);
-      return this.links.insert({ code: input.slug, ...base });
+      return { row: this.links.insert({ code: input.slug, ...base }), deduplicated: false };
     }
     for (let attempt = 0; attempt < LinkService.CODE_ATTEMPTS; attempt++) {
       const code = Slug.random(this.options.codeLength);
       if (Slug.isReserved(code) || this.links.byCode(code)) continue;
-      return this.links.insert({ code, ...base });
+      return { row: this.links.insert({ code, ...base }), deduplicated: false };
     }
     throw new Error(`could not find a free ${this.options.codeLength}-character code after ${LinkService.CODE_ATTEMPTS} attempts; raise CODE_LENGTH`);
   }
 
   /**
-   * Refuse a URL that Safe Browsing lists (no-op without SAFE_BROWSING_API_KEY; fail-open).
-   * @param {string} url
+   * The asynchronous part of a write: the scrypt hash of a new password.
+   * @param {{ password?: string|null }} input
+   * @returns {Promise<Extras>}
    */
-  async assertSafe(url) {
-    const flagged = this.reputation ? await this.reputation.check([url]) : new Map();
-    const threat = flagged.get(url);
-    if (threat) throw new LinkError('URL_UNSAFE', `url is listed by Safe Browsing (${threat})`, { threat });
+  static async prepare(input) {
+    if (input.password === undefined || input.password === null) return {};
+    if (input.password.length < PasswordHasher.MIN_LENGTH || input.password.length > PasswordHasher.MAX_LENGTH) {
+      throw new LinkError('INVALID_PASSWORD', `password must be ${PasswordHasher.MIN_LENGTH}-${PasswordHasher.MAX_LENGTH} characters`);
+    }
+    return { passwordHash: await PasswordHasher.hash(input.password) };
+  }
+
+  /**
+   * Refuse URLs that Safe Browsing lists (no-op without SAFE_BROWSING_API_KEY). When the API
+   * cannot be asked, the URLs are accepted unless SAFE_BROWSING_FAIL_CLOSED is on (then 503
+   * URL_CHECK_UNAVAILABLE).
+   * @param {string|string[]} urls  The link url plus its target urls.
+   */
+  async assertSafe(urls) {
+    const list = Array.isArray(urls) ? urls : [urls];
+    const flagged = this.reputation ? await this.reputation.check(list) : new Map();
+    for (const url of list) {
+      const threat = flagged.get(url);
+      if (threat) throw new LinkError('URL_UNSAFE', `url is listed by Safe Browsing (${threat})`, { threat });
+    }
+  }
+
+  /**
+   * Every url of an input that Safe Browsing should see.
+   * @param {{ url?: string, targets?: { url: string }[]|null }} input
+   */
+  static urlsOf(input) {
+    return [...(input.url !== undefined ? [input.url] : []), ...(input.targets ?? []).map((t) => t.url)];
   }
 
   /**
@@ -92,15 +165,18 @@ export class LinkService {
    * @param {LinkInput[]} inputs  At most BATCH_MAX.
    * @param {string} createdBy
    * @param {number} [now]
-   * @returns {Promise<({ index: number, link: LinkRow } | { index: number, error: { code: string, message: string } })[]>}
+   * @returns {Promise<({ index: number, link: LinkRow, deduplicated: boolean } | { index: number, error: { code: string, message: string } })[]>}
    */
   async createBatch(inputs, createdBy, now = Date.now()) {
-    const flagged = this.reputation ? await this.reputation.check(inputs.map((i) => i.url)) : new Map();
+    const flagged = this.reputation ? await this.reputation.check(inputs.flatMap((i) => LinkService.urlsOf(i))) : new Map();
+    const extras = await Promise.all(inputs.map((input) => LinkService.prepare(input).catch((err) => err)));
     return inputs.map((input, index) => {
       try {
-        const threat = flagged.get(input.url);
+        if (extras[index] instanceof Error) throw extras[index];
+        const threat = LinkService.urlsOf(input).map((u) => flagged.get(u)).find(Boolean);
         if (threat) throw new LinkError('URL_UNSAFE', `url is listed by Safe Browsing (${threat})`, { threat });
-        return { index, link: this.create(input, createdBy, now) };
+        const { row, deduplicated } = this.createOrReuse(input, createdBy, now, extras[index]);
+        return { index, link: row, deduplicated };
       } catch (err) {
         if (err instanceof LinkError) return { index, error: { code: err.code, message: err.message } };
         throw err;
@@ -119,10 +195,24 @@ export class LinkService {
    * @param {string} code
    * @param {LinkPatch} patch
    * @param {number} [now]
+   * @param {Extras} [extras]
    */
-  update(code, patch, now = Date.now()) {
+  update(code, patch, now = Date.now(), extras = {}) {
     const row = this.get(code);
     const next = { ...row, updated_at: now };
+    if (patch.utm !== undefined || patch.utmParams !== undefined) {
+      // Changing the mode away from "fixed" drops the fixed values unless new ones are sent.
+      const mode = patch.utm ?? row.utm_mode;
+      const params = patch.utmParams !== undefined ? patch.utmParams : (mode === 'fixed' ? /** @type {Record<string, string>|null} */ (row.utm_params ? JSON.parse(row.utm_params) : null) : null);
+      const utm = LinkRouter.utm(mode, params);
+      next.utm_mode = utm.mode;
+      next.utm_params = utm.params;
+    }
+    if (patch.targets !== undefined) next.targets = LinkRouter.targets(patch.targets, (u) => this.#url(u));
+    if (patch.domain !== undefined) next.domain = this.#domain(patch.domain);
+    if (patch.password !== undefined) next.password_hash = LinkService.#passwordHash(patch.password, extras);
+    if (patch.interstitial !== undefined) next.interstitial = patch.interstitial ? 1 : 0;
+    if (patch.webhookUrl !== undefined) next.webhook_url = this.#webhook(patch.webhookUrl);
     if (patch.url !== undefined) next.url = this.#url(patch.url);
     if (patch.permanent !== undefined) next.permanent = patch.permanent ? 1 : 0;
     if (patch.enabled !== undefined) next.enabled = patch.enabled ? 1 : 0;
@@ -174,32 +264,90 @@ export class LinkService {
    * exhausted" and both succeed. This holds across connections/processes, not just within one:
    * SQLite itself (WAL + a busy-timeout, see `db.js`) serializes the writes, not a process-local
    * mutex — the same guarantee would hold even with no in-process concurrency at all.
+   *
+   * A link served on another domain than the one the request came in on is unknown here
+   * (`LINK_NOT_FOUND`), so a code cannot be reached through a host it was not made for.
    * @param {string} code
    * @param {Hit} hit
    * @param {number} [now]
-   * @returns {{ url: string, permanent: boolean }}
+   * @returns {Resolution}
    */
   follow(code, hit, now = Date.now()) {
     const device = Visitor.device(hit.userAgent);
+    const domain = hit.domain ?? null;
     if (device === 'bot') {
       // Bots never consume maxClicks, so there is nothing to make atomic for them — a plain read
       // is exactly as safe here as it always was.
-      const row = this.links.byCode(code);
-      if (!row) throw new LinkError('LINK_NOT_FOUND', 'link not found');
+      const row = this.#onDomain(this.links.byCode(code), domain);
       const status = LinkService.status(row, now);
       if (status !== 'active') throw new LinkError('LINK_GONE', `link is ${status}`, { status });
-      this.clicks.record({ code, at: now, visitor: this.visitor.hash(hit.ip, hit.userAgent), referrer: Visitor.referrerHost(hit.referer, this.options.publicHost), device });
-      return { url: row.url, permanent: row.permanent === 1 };
+      return this.#record(row, hit, device, now);
     }
 
+    // A link on another domain must not consume a click: check before the counted write.
+    const before = this.#onDomain(this.links.byCode(code), domain);
     // The counter is the exact number and enforces maxClicks: one atomic write. The click row is detail, buffered.
-    const claimed = this.links.hitIfActive(code, now);
+    const claimed = this.links.hitIfActive(before.code, now);
     if (!claimed) throw LinkService.#followFailure(this.links.byCode(code), now);
-    this.clicks.record({ code, at: now, visitor: this.visitor.hash(hit.ip, hit.userAgent), referrer: Visitor.referrerHost(hit.referer, this.options.publicHost), device });
     const row = this.links.byCode(code);
     // Deleted between the counted hit and this read (another request): a 404, not a crash.
     if (!row) throw new LinkError('LINK_NOT_FOUND', 'link not found');
-    return { url: row.url, permanent: row.permanent === 1 };
+    return this.#record(row, hit, device, now);
+  }
+
+  /**
+   * Where a visit would go, without counting it (`HEAD /:code`, the password form, previews).
+   * @param {string} code
+   * @param {Hit} hit
+   * @param {number} [now]
+   * @returns {{ row: LinkRow, resolution: Resolution }}
+   */
+  peek(code, hit, now = Date.now()) {
+    const row = this.#onDomain(this.links.byCode(code), hit.domain ?? null);
+    const status = LinkService.status(row, now);
+    if (status !== 'active') throw new LinkError('LINK_GONE', `link is ${status}`, { status });
+    return { row, resolution: this.#resolve(row, hit, Visitor.device(hit.userAgent)) };
+  }
+
+  /**
+   * Check a link's password (constant time; false for a link without one).
+   * @param {LinkRow} row
+   * @param {string} password
+   */
+  static async checkPassword(row, password) {
+    return row.password_hash !== null && await PasswordHasher.verify(password, row.password_hash);
+  }
+
+  /**
+   * @param {LinkRow} row @param {Hit} hit @param {import('../types.js').Device} device @param {number} now
+   * @returns {Resolution}
+   */
+  #record(row, hit, device, now) {
+    const resolution = this.#resolve(row, hit, device);
+    const visitor = this.visitor.hash(hit.ip, hit.userAgent);
+    const referrer = Visitor.referrerHost(hit.referer, hit.domain ?? this.options.publicHost);
+    const country = hit.country ?? null;
+    this.clicks.record({ code: row.code, at: now, visitor, referrer, device, target_index: resolution.targetIndex, country });
+    if (row.webhook_url && this.webhooks) {
+      this.webhooks.enqueue(row.webhook_url, { code: row.code, at: new Date(now).toISOString(), domain: row.domain, device, referrer, country, targetIndex: resolution.targetIndex, visitor });
+    }
+    return resolution;
+  }
+
+  /** @param {LinkRow} row @param {Hit} hit @param {import('../types.js').Device} device @returns {Resolution} */
+  #resolve(row, hit, device) {
+    const { url, targetIndex, split } = LinkRouter.choose(row, { country: hit.country ?? null, device, lang: hit.lang ?? null, abKey: hit.abKey ?? '', query: hit.query });
+    return { url, permanent: row.permanent === 1, targetIndex, split, interstitial: row.interstitial === 1 };
+  }
+
+  /**
+   * @param {LinkRow|undefined} row
+   * @param {string|null} domain
+   * @returns {LinkRow}
+   */
+  #onDomain(row, domain) {
+    if (!row || (row.domain ?? null) !== domain) throw new LinkError('LINK_NOT_FOUND', 'link not found');
+    return row;
   }
 
   /**
@@ -237,7 +385,57 @@ export class LinkService {
    */
   overview(days, now = Date.now()) {
     const since = now - days * 86_400_000;
-    return { days, since, links: this.links.counts(now), clicksInWindow: this.clicks.countSince(since), topLinks: this.links.top(since, 10) };
+    return { days, since, links: this.links.counts(now), clicksInWindow: this.clicks.countSince(since), topLinks: this.links.top(since, 10), byDomain: this.links.byDomain(since) };
+  }
+
+  /**
+   * Raw clicks of one link for an export; `from`/`to` ISO 8601, both optional, `to` exclusive.
+   * @param {string} code
+   * @param {{ from?: string, to?: string }} range
+   * @param {number} [now]
+   */
+  exportClicks(code, range, now = Date.now()) {
+    const row = this.get(code);
+    const parse = (/** @type {string|undefined} */ v, /** @type {number} */ fallback, /** @type {string} */ name) => {
+      if (v === undefined) return fallback;
+      const t = Date.parse(v);
+      if (Number.isNaN(t)) throw new LinkError('INVALID_RANGE', `${name} is not a valid ISO 8601 timestamp`);
+      return t;
+    };
+    const from = parse(range.from, 0, 'from');
+    const to = parse(range.to, now + 1, 'to');
+    if (from >= to) throw new LinkError('INVALID_RANGE', 'from must be before to');
+    return { row, pages: this.clicks.exportPages(code, from, to) };
+  }
+
+  /**
+   * The host part of a link's short URL; null = the PUBLIC_BASE_URL host.
+   * @param {string|null|undefined} raw
+   * @returns {string|null}
+   */
+  #domain(raw) {
+    if (raw === undefined || raw === null) return null;
+    const host = raw.trim().toLowerCase();
+    if (!this.hosts.includes(host)) throw new LinkError('DOMAIN_NOT_ALLOWED', `domain "${raw}" is not in PUBLIC_HOSTS`);
+    return host === this.options.publicHost ? null : host;
+  }
+
+  /** @param {string|null|undefined} raw @returns {string|null} */
+  #webhook(raw) {
+    if (raw === undefined || raw === null) return null;
+    if (!this.webhooks) throw new LinkError('WEBHOOKS_DISABLED', 'click webhooks are disabled (CLICK_WEBHOOK_SECRET is not set)');
+    return this.webhooks.validate(raw);
+  }
+
+  /**
+   * @param {string|null|undefined} password
+   * @param {Extras} extras
+   * @returns {string|null}
+   */
+  static #passwordHash(password, extras) {
+    if (password === undefined || password === null) return null;
+    if (typeof extras.passwordHash !== 'string') throw new Error('password given without its hash: call LinkService.prepare() first');
+    return extras.passwordHash;
   }
 
   /** @param {string} raw */
@@ -252,7 +450,7 @@ export class LinkService {
     if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new LinkError('INVALID_URL', 'url must use http or https');
     if (u.username || u.password) throw new LinkError('INVALID_URL', 'url must not contain credentials');
     const host = u.hostname.toLowerCase();
-    if (host === this.options.publicHost) throw new LinkError('INVALID_URL', 'url must not point at this service');
+    if (host === this.options.publicHost || this.hosts.includes(host)) throw new LinkError('INVALID_URL', 'url must not point at this service');
     if (this.options.blockedHosts.some((b) => host === b || host.endsWith(`.${b}`))) throw new LinkError('HOST_BLOCKED', `host "${host}" is not allowed`);
     return u.href;
   }

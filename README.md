@@ -58,21 +58,24 @@ Errors are JSON: `{ "error": { "code", "message", "details?" } }`.
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | GET | `/health`, `/ready`, `/v1/info` | none | Liveness; readiness (database, cached 10 s); service identity (version, API version, capabilities, schema version, service-core version). |
-| GET | `/:code` | none | Redirect (`302`, or `301` when permanent). `HEAD` too. `404` unknown, `410` gone. |
+| GET | `/:code` | none | Redirect (`302`, or `301` when permanent), or the password form / interstitial page. `404` unknown, `410` gone. |
+| HEAD | `/:code` | none | What `GET` would answer, without counting a click or setting a cookie. |
+| POST | `/:code` | none | Password form submit (`password`, urlencoded); `303` to the destination, `401` wrong; `PASSWORD_RATE_LIMIT_MAX` per address and link per 15 min. |
 | GET | `/:code+` | none | Preview page. |
 | GET | `/:code/qr` | none | QR of the short URL, `format=svg|png`, `scale=1..20`, `margin=0..8`. Active links only. |
 | GET | `/robots.txt` | none | Disallow all. |
-| POST | `/v1/links` | write | `{ url, slug?, permanent?, expiresAt?, maxClicks?, tags?, note? }` → `201 { link }`. |
+| POST | `/v1/links` | write | `{ url, slug?, permanent?, expiresAt?, maxClicks?, tags?, note?, utm?, utmParams?, targets?, domain?, password?, interstitial?, webhookUrl?, dedupe? }` → `201 { link }`, or `200 { link, deduplicated: true }`. |
 | POST | `/v1/links/batch` | write | `{ links: [ …same items… ] }` (1–500) → `200 { created, failed, results: [{ index, link } \| { index, error: { code, message } }] }`; each item succeeds or fails on its own. |
-| GET | `/v1/links` | read | Newest first; `q`, `tag`, `status`, `createdBy`, `limit` ≤ 200, `cursor`. |
+| GET | `/v1/links` | read | Newest first; `q`, `tag`, `status`, `createdBy`, `domain`, `limit` ≤ 200, `cursor`. |
 | GET / PATCH / DELETE | `/v1/links/:code` | read / write / write | Read; edit any subset (`expiresAt`/`maxClicks` accept `null`); delete. |
-| GET | `/v1/links/:code/stats` | read | `days` (default 30): totals, unique visitors, bots, per day, referrers, devices, recent. |
+| GET | `/v1/links/:code/stats` | read | `days` (default 30): totals, unique visitors, bots, per day, referrers, devices, targets, countries, recent. |
+| GET | `/v1/links/:code/clicks/export` | read | Raw clicks streamed as `format=csv|ndjson`, `from`/`to` (ISO 8601, `to` exclusive); download headers. |
 | GET | `/v1/links/:code/qr` | read | QR for any link, also disabled ones. |
 | GET | `/v1/qr` | read | `text=` → QR image. |
-| GET | `/v1/stats` | read | `days` (default 7): link counts, clicks in window, top links. |
+| GET | `/v1/stats` | read | `days` (default 7): link counts, clicks in window, top links (raw and rolled-up days), clicks per domain. |
 | GET | `/metrics` | read | Prometheus text. |
 
-Error codes: `VALIDATION_FAILED`, `SLUG_RESERVED`, `INVALID_URL`, `HOST_BLOCKED`, `URL_UNSAFE`, `INVALID_EXPIRY`, `QR_TOO_LONG`, `INVALID_CURSOR` (400); `UNAUTHORIZED` (401); `FORBIDDEN` (403); `LINK_NOT_FOUND`, `NOT_FOUND` (404); `SLUG_TAKEN`, `IDEMPOTENCY_MISMATCH`, `IDEMPOTENCY_IN_PROGRESS` (409); `LINK_GONE` (410); `RATE_LIMITED` (429). Full contract: [openapi.yaml](openapi.yaml).
+Error codes: `VALIDATION_FAILED`, `SLUG_RESERVED`, `INVALID_URL`, `HOST_BLOCKED`, `URL_UNSAFE`, `INVALID_EXPIRY`, `QR_TOO_LONG`, `INVALID_CURSOR`, `INVALID_UTM`, `INVALID_TARGETS`, `DOMAIN_NOT_ALLOWED`, `INVALID_PASSWORD`, `INVALID_WEBHOOK_URL`, `WEBHOOKS_DISABLED`, `INVALID_RANGE` (400); `UNAUTHORIZED` (401); `FORBIDDEN` (403); `LINK_NOT_FOUND`, `NOT_FOUND` (404); `SLUG_TAKEN`, `IDEMPOTENCY_MISMATCH`, `IDEMPOTENCY_IN_PROGRESS` (409); `LINK_GONE` (410); `RATE_LIMITED` (429); `URL_CHECK_UNAVAILABLE` (503). Full contract: [openapi.yaml](openapi.yaml).
 
 ### From a backend
 
@@ -92,6 +95,20 @@ const { link } = await res.json();
 - `POST /v1/links` and `POST /v1/links/batch` honour `Idempotency-Key`: a repeat with the same key (per API key and caller, 24 h) replays the first 2xx answer with `Idempotent-Replayed: true` instead of creating again; the same key with another body is `409 IDEMPOTENCY_MISMATCH`.
 - Link codes are natural keys chosen by people or generated short codes; they are not in the platform's `<prefix>_<time><random>` id format by design (they are part of public URLs).
 
+## Link options
+
+| Option | Effect |
+|---|---|
+| `utm: "passthrough" \| "strip" \| "fixed"`, `utmParams` | `passthrough` (default) copies `utm_*` parameters of the visit onto the destination; `strip` removes `utm_*` from it; `fixed` replaces them with `utmParams` (`utm_source`, `utm_medium`, `utm_campaign`, `utm_term`, `utm_content`, `utm_id`). |
+| `targets: [{ match: { country?, device?, lang? }, url, weight? }]` | Up to 20. A target matches when every listed criterion fits: country from the gateway's `X-Geo-Country` header, device class from the `User-Agent`, primary language of `Accept-Language`. Matching targets share the traffic by `weight` (1-100, default 100); below 100 in total, the rest goes to the link's `url`, which is also the fallback when nothing matches. A weighted draw sets `sl_ab` (random key, `AB_COOKIE_DAYS`) so a visitor keeps their variant. Clicks record `targetIndex`; stats show `byTarget` and `byCountry`. |
+| `domain` | A host from `PUBLIC_HOSTS` (or the `PUBLIC_BASE_URL` host = none). The link answers only on that host; `shortUrl`, `previewUrl` and `qrUrl` use it; `/v1/stats` reports `byDomain`, `/v1/links` filters by `domain`. |
+| `password` | 4-200 characters, stored as an scrypt hash, never returned (`passwordProtected: true`). `GET /:code` answers a script-free form; `POST /:code` checks it and counts the click. `null` removes it. |
+| `interstitial: true` | The visit is counted and a page shows the destination with a continue link, forwarding after `INTERSTITIAL_SECONDS`. |
+| `webhookUrl` | Clicks are POSTed in batches every `CLICK_WEBHOOK_FLUSH_MS`, signed `x-shortlink-signature: t=…,v2=…` (HMAC-SHA256 with `CLICK_WEBHOOK_SECRET` over `"<t>.POST\n<path?query>\n<body>"`). https only, host in `CLICK_WEBHOOK_ALLOWED_HOSTS`, resolved to public addresses before each delivery. Best effort: up to 3 attempts for retryable failures, then dropped and counted. |
+| `dedupe: true` (create only) | An active link with the same normalised `url` on the same `domain` is returned (`200`, `deduplicated: true`) instead of a new code. |
+
+Every target url passes the same checks as `url` (scheme, credentials, own hosts, `BLOCKED_HOSTS`, Safe Browsing).
+
 ## Examples
 
 Scenario walkthroughs for every feature live in [examples/](examples/README.md).
@@ -100,7 +117,20 @@ Scenario walkthroughs for every feature live in [examples/](examples/README.md).
 
 All settings come from environment variables and are validated at startup. See [.env.example](.env.example). Required: `SHORTLINK_API_KEYS`, `PUBLIC_BASE_URL` (public origin of the short domain), `HASH_SECRET` (≥ 32 chars).
 
-Shutdown budget: `AUDIT_DRAIN_MS` (default `5000`; `30s` and the other duration forms are accepted) is how long the audit backlog may keep being delivered after SIGTERM. The force-exit budget is 5 000 + `SAFE_BROWSING_TIMEOUT_MS` + `CLICK_FLUSH_MS` + `AUDIT_DRAIN_MS` + 5 000 = 19 000 ms by default; PM2's `kill_timeout` (25 000) must stay above it, see [docs/READINESS.md](docs/READINESS.md).
+Shutdown budget: `AUDIT_DRAIN_MS` (default `5000`; `30s` and the other duration forms are accepted) is how long the audit backlog may keep being delivered after SIGTERM. The force-exit budget is 5 000 + `SAFE_BROWSING_TIMEOUT_MS` + `CLICK_FLUSH_MS` + `CLICK_WEBHOOK_TIMEOUT_MS` + `AUDIT_DRAIN_MS` + 5 000 = 24 000 ms by default; PM2's `kill_timeout` (30 000) must stay above it, see [docs/READINESS.md](docs/READINESS.md).
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PUBLIC_HOSTS` | empty | Extra hosts links may be served on (`domain`), comma separated. |
+| `AB_COOKIE_DAYS` | `30` | Lifetime of the `sl_ab` cookie (1-365 days). |
+| `INTERSTITIAL_SECONDS` | `5` | Interstitial auto-forward delay (0-60; 0 = continue link only). |
+| `PASSWORD_RATE_LIMIT_MAX` | `10` | Password attempts per address and link per 15 minutes. |
+| `SAFE_BROWSING_FAIL_CLOSED` | `false` | Refuse writes (`503 URL_CHECK_UNAVAILABLE`) when Safe Browsing cannot be asked. |
+| `ALLOW_INSECURE_URLS` | `false` | Local installs: http `PUBLIC_BASE_URL` and webhook URLs, webhook receivers on private addresses. |
+| `CLICK_WEBHOOK_SECRET` | empty | Enables click webhooks; ≥ 32 characters. |
+| `CLICK_WEBHOOK_ALLOWED_HOSTS` | empty | Required with the secret: hosts webhook URLs may use (exact or subdomain). |
+| `CLICK_WEBHOOK_FLUSH_MS` | `5000` | Batch interval (200-300000). |
+| `CLICK_WEBHOOK_TIMEOUT_MS` | `5000` | Per-delivery timeout (500-30000); part of the shutdown budget. |
 
 Behind a reverse proxy set `TRUST_PROXY=true`; deny `/v1/` and `/metrics` on the public domain if the management API should not be reachable from the internet.
 
@@ -108,11 +138,14 @@ Behind a reverse proxy set `TRUST_PROXY=true`; deny `/v1/` and `/metrics` on the
 
 - Destination URLs must be absolute `http(s)`, without credentials, not the service's own host, not in `BLOCKED_HOSTS`. The service never fetches destinations.
 - A destination on the service's own host (`PUBLIC_BASE_URL`) is refused as a loop; list any other name the service answers on (an internal hostname, a second domain) in `BLOCKED_HOSTS` to refuse those too.
-- Optional malicious-URL check: with `SAFE_BROWSING_API_KEY` set, every new or changed destination (single, batch, `PATCH`) is looked up in the Google Safe Browsing Lookup API (v4: malware, social engineering, unwanted software) and refused with `400 URL_UNSAFE`. The check is fail-open: a timeout (`SAFE_BROWSING_TIMEOUT_MS`, default 3000) or API error accepts the URL and logs it, counted in `shortlink_safe_browsing_failures_total`. The destination URLs are sent to Google; leave the key empty if that is not acceptable. Links created earlier are not rechecked.
+- Optional malicious-URL check: with `SAFE_BROWSING_API_KEY` set, every new or changed destination (single, batch, `PATCH`) is looked up in the Google Safe Browsing Lookup API (v4: malware, social engineering, unwanted software) and refused with `400 URL_UNSAFE`. The check is fail-open by default: a timeout (`SAFE_BROWSING_TIMEOUT_MS`, default 3000) or API error accepts the URL and logs it, counted in `shortlink_safe_browsing_failures_total`; with `SAFE_BROWSING_FAIL_CLOSED=true` the write is refused with `503 URL_CHECK_UNAVAILABLE` instead. Target urls are checked too. The destination URLs are sent to Google; leave the key empty if that is not acceptable. Links created earlier are not rechecked.
 - Redirect targets come only from the database; the `Location` header is never built from request input.
+- Password and interstitial pages have no script at all (`default-src 'none'`, `form-action 'self'`, `frame-ancestors 'none'`, `no-store`); passwords are scrypt hashes compared in constant time, never logged and recorded in audit events as `[set]`; password attempts are rate limited per address and link.
+- A link with a `domain` is unreachable through any other host, so a code cannot be borrowed across domains.
+- Click webhooks: https only (unless `ALLOW_INSECURE_URLS`), host allowlist checked when the link is saved, public-address resolution checked and pinned before every delivery (no DNS rebinding), bounded queues.
 - Preview and QR responses carry strict `Content-Security-Policy` (`default-src 'none'`, QR SVG sandboxed); all responses `X-Content-Type-Options: nosniff`; API responses `Cache-Control: no-store`.
 - Public side rate limited per address, API per key; keys compared in constant time; unknown fields rejected; bodies capped at `BODY_LIMIT`.
-- Visitor addresses are never stored (keyed hash only); referrers are reduced to a host; no cookies.
+- Visitor addresses are never stored (keyed hash only); referrers are reduced to a host; the only cookie is `sl_ab` (a random key, HttpOnly, SameSite=Lax, Secure on https), set only by links with a weighted split.
 - Container runs as the unprivileged `node` user.
 
 ## Code layout
@@ -126,17 +159,21 @@ Class-based; dependencies are injected through constructors, `src/application.js
 | `Database` | `src/db.js` | SQLite connection, migrations, transactions |
 | `LinkStore`, `ClickStore` | `src/store/` | Persistence and aggregates |
 | `LinkService`, `Cursor` | `src/domain/link-service.js` | Create (single and batch), update, list, follow, statistics |
-| `UrlReputation` | `src/domain/url-reputation.js` | Optional Safe Browsing lookup, fail-open |
+| `UrlReputation` | `src/domain/url-reputation.js` | Optional Safe Browsing lookup, fail-open or fail-closed |
+| `LinkRouter` | `src/domain/link-router.js` | Targets, weighted sticky A/B choice, UTM modes, `Accept-Language` |
+| `PasswordHasher` | `src/domain/password-hasher.js` | scrypt hashes for protected links |
+| `ClickWebhooks` | `src/domain/click-webhooks.js` | Batched, signed click webhook delivery with SSRF checks |
 | `Slug`, `Visitor`, `LinkError` | `src/domain/` | Codes and reserved words, visitor hashing and device classes, errors |
 | `QrCode`, `PngEncoder` | `src/qr/qr-code.js` | QR encoder (ISO/IEC 18004, level M, v1–10), grayscale PNG writer |
-| `ShortlinkApi`, `ApiKeyAuth`, `Schemas`, `Views`, `PreviewPage` | `src/http/` | Fastify routes, roles, shapes, preview HTML |
+| `ShortlinkApi`, `ApiKeyAuth`, `Schemas`, `Views`, `PreviewPage`, `GatePage`, `ClickExport` | `src/http/` | Fastify routes, roles, shapes, preview, password and interstitial HTML, CSV/NDJSON export |
 | `Maintenance` | `src/maintenance.js` | Hourly click-log retention |
 
 ## Out of scope by design
 
-- Multiple short domains per instance: `PUBLIC_BASE_URL` is one origin; run another instance for another domain.
-- Geolocation of visitors: needs a GeoIP database and stores more than this service wants to; derive it downstream from your proxy logs if you must.
-- Password-protected links and link-level access control: put such links behind your application, which then calls this service.
+- TLS certificates for `PUBLIC_HOSTS`: terminate them at the reverse proxy; this service only matches the host name.
+- Own geolocation: the country comes from the gateway's `X-Geo-Country` header (`geo: true` on the route); without it country targeting never matches. No GeoIP database here, no addresses stored.
+- Per-user access control beyond one shared link password: put such links behind your application, which then calls this service.
+- Guaranteed webhook delivery: click webhooks are best effort (bounded retries, bounded queue); export the clicks for a complete record.
 - QR codes above 213 bytes, logos or colours: shorten first, style the SVG downstream.
 
 ## Audit events
@@ -161,6 +198,8 @@ trusted inbound `traceparent`, gated on `TRUST_PROXY`, continues the caller's tr
 span-id for this hop; see [OBSERVABILITY.md](../atc-stack/docs/OBSERVABILITY.md)). `/health` is a static check; `/ready` pings the database, cached for 10s, and
 never mutates state. `/metrics` numbers are all live database reads, so they don't reset on restart
 or diverge between processes. See [docs/READINESS.md](docs/READINESS.md) for the full contract.
+
+Click webhooks (with `CLICK_WEBHOOK_SECRET`): `shortlink_click_webhook_events_total{result="delivered|failed|dropped"}` and `shortlink_click_webhook_pending`; a rising `failed` or `dropped` means a receiver is down or too slow.
 
 Audit forwarding is observable too: `audit_forward_enabled`, `audit_forward_events_total{result="recorded|sent|dropped|failed"}` and `audit_forward_pending`. A rising `dropped`, or a `pending` that does not drain, means audit events are being lost or delayed; alert on it.
 

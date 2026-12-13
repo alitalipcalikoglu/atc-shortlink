@@ -9,9 +9,12 @@ const ecosystem = createRequire(import.meta.url)('../ecosystem.config.cjs').apps
 
 test('shutdown: forceExitMs is derived from the longest in-flight operation and the audit drain budget; PM2 and Docker budgets exceed it', () => {
   const c = testConfig();
-  assert.equal(c.forceExitMs, 19_000, 'the default budget the ecosystem comment and READINESS state');
-  assert.equal(c.forceExitMs, Config.REQUEST_DRAIN_MS + c.safeBrowsingTimeoutMs + c.clickFlushMs + c.auditDrainMs + Config.SHUTDOWN_MARGIN_MS);
-  assert.equal(testConfig({ SAFE_BROWSING_TIMEOUT_MS: '10000', AUDIT_DRAIN_MS: '30s' }).forceExitMs, 51_000);
+  assert.equal(c.forceExitMs, 24_000, 'the default budget the ecosystem comment and READINESS state');
+  assert.equal(c.forceExitMs, Config.REQUEST_DRAIN_MS + c.safeBrowsingTimeoutMs + c.clickFlushMs + c.clickWebhook.timeoutMs + c.auditDrainMs + Config.SHUTDOWN_MARGIN_MS);
+  assert.equal(testConfig({ SAFE_BROWSING_TIMEOUT_MS: '10000', AUDIT_DRAIN_MS: '30s' }).forceExitMs, 56_000);
+  assert.equal(testConfig({ CLICK_WEBHOOK_TIMEOUT_MS: '20000' }).forceExitMs, 39_000, 'the last webhook delivery is part of the budget');
+  const ecoComment = readFileSync(new URL('../ecosystem.config.cjs', import.meta.url), 'utf8');
+  assert.match(ecoComment, /= 24 000 ms with the default \.env/, 'the ecosystem comment states the current default budget');
   assert.ok(ecosystem.kill_timeout > c.forceExitMs, `kill_timeout ${ecosystem.kill_timeout} must exceed forceExitMs ${c.forceExitMs}`);
   assert.equal(ecosystem.wait_ready, true);
   const dockerfile = readFileSync(new URL('../Dockerfile', import.meta.url), 'utf8');

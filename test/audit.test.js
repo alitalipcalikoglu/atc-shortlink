@@ -51,4 +51,13 @@ test('API: write routes record audit events with actor, target and request conte
   assert.deepEqual([audit.buffer.length, audit.buffer[1].action, audit.buffer[1].outcome], [2, 'atc-shortlink.link.create', 'denied']);
   await app.inject({ url: '/v1/nope', headers: bearer(RW_KEY) });
   assert.equal(audit.buffer.length, 2, 'reads and 404s are not audit events');
+
+  // Regression: a password in a patch never reaches the audit log.
+  const code = json(res).link.code;
+  const patched = await app.inject({ method: 'PATCH', url: `/v1/links/${code}`, headers: bearer(RW_KEY), payload: { password: 'hunter22', note: 'n' } });
+  assert.equal(patched.statusCode, 200, patched.body);
+  const p = audit.buffer[2];
+  assert.equal(p.action, 'atc-shortlink.link.update');
+  assert.deepEqual(p.meta, { patch: { password: '[set]', note: 'n' } });
+  assert.ok(!JSON.stringify(audit.buffer).includes('hunter22'));
 });

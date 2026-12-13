@@ -41,7 +41,7 @@ function seed(dbPath, code, maxClicks) {
   const now = Date.now();
   new LinkStore(db).insert({
     code, url: 'https://example.com/x', permanent: 0, enabled: 1, expires_at: null,
-    max_clicks: maxClicks, tags: '[]', note: null, created_by: 'test', created_at: now, updated_at: now,
+    max_clicks: maxClicks, tags: '[]', note: null, created_by: 'test', created_at: now, updated_at: now, ...LinkStore.DEFAULTS,
   });
   return now;
 }
@@ -109,7 +109,7 @@ test('not-found and expired are still distinguished from exhausted under the new
     const db = new Database(dbPath);
     const links = new LinkStore(db);
     const now = Date.now();
-    links.insert({ code: 'stale', url: 'https://example.com/x', permanent: 0, enabled: 1, expires_at: now - 1000, max_clicks: null, tags: '[]', note: null, created_by: 'test', created_at: now, updated_at: now });
+    links.insert({ code: 'stale', url: 'https://example.com/x', permanent: 0, enabled: 1, expires_at: now - 1000, max_clicks: null, tags: '[]', note: null, created_by: 'test', created_at: now, updated_at: now, ...LinkStore.DEFAULTS });
     const results = /** @type {any[]} */ (await runConcurrent(dbPath, 'stale', now, 3));
     assert.ok(results.every((r) => !r.ok && r.code === 'LINK_GONE' && r.message === 'link is expired'));
     const missing = /** @type {any[]} */ (await runConcurrent(dbPath, 'doesnotexist', now, 3));

@@ -19,7 +19,7 @@ export class ClickStore {
     /** @type {NodeJS.Timeout|null} */
     this.timer = null;
     this.stmt = {
-      insert: db.prepare(`INSERT INTO clicks (code, at, visitor, referrer, device) SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM links WHERE code = ?)`),
+      insert: db.prepare(`INSERT INTO clicks (code, at, visitor, referrer, device, target_index, country) SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM links WHERE code = ?)`),
       rollupSelect: db.prepare(`SELECT code, (at / 86400000) * 86400000 AS day, SUM(CASE WHEN device <> 'bot' THEN 1 ELSE 0 END) AS clicks, SUM(CASE WHEN device = 'bot' THEN 1 ELSE 0 END) AS bots, COUNT(DISTINCT CASE WHEN device <> 'bot' THEN visitor END) AS visitors FROM clicks WHERE at < ? GROUP BY code, day`),
       rollupUpsert: db.prepare(`INSERT INTO click_days (code, day, clicks, bots, visitors) VALUES (?, ?, ?, ?, ?) ON CONFLICT (code, day) DO UPDATE SET clicks = clicks + excluded.clicks, bots = bots + excluded.bots, visitors = visitors + excluded.visitors`),
       rollupDelete: db.prepare(`DELETE FROM clicks WHERE at < ?`),
@@ -31,7 +31,10 @@ export class ClickStore {
       byDay: db.prepare(`SELECT (at / 86400000) * 86400000 AS day, COUNT(*) AS clicks, COUNT(DISTINCT visitor) AS visitors FROM clicks WHERE code = ? AND at >= ? AND device <> 'bot' GROUP BY day ORDER BY day`),
       byReferrer: db.prepare(`SELECT COALESCE(referrer, '') AS referrer, COUNT(*) AS n FROM clicks WHERE code = ? AND at >= ? AND device <> 'bot' GROUP BY referrer ORDER BY n DESC LIMIT 10`),
       byDevice: db.prepare(`SELECT device, COUNT(*) AS n FROM clicks WHERE code = ? AND at >= ? GROUP BY device`),
-      recent: db.prepare(`SELECT id, code, at, visitor, referrer, device FROM clicks WHERE code = ? ORDER BY id DESC LIMIT ?`),
+      byTarget: db.prepare(`SELECT target_index, COUNT(*) AS n FROM clicks WHERE code = ? AND at >= ? AND device <> 'bot' GROUP BY target_index ORDER BY target_index`),
+      byCountry: db.prepare(`SELECT country, COUNT(*) AS n FROM clicks WHERE code = ? AND at >= ? AND device <> 'bot' AND country IS NOT NULL GROUP BY country ORDER BY n DESC LIMIT 20`),
+      exportPage: db.prepare(`SELECT id, code, at, visitor, referrer, device, target_index, country FROM clicks WHERE code = ? AND at >= ? AND at < ? AND id > ? ORDER BY id LIMIT ?`),
+      recent: db.prepare(`SELECT id, code, at, visitor, referrer, device, target_index, country FROM clicks WHERE code = ? ORDER BY id DESC LIMIT ?`),
       since: db.prepare(`SELECT COUNT(*) AS n FROM clicks WHERE at >= ?`),
       purge: db.prepare(`DELETE FROM clicks WHERE at < ?`),
       total: db.prepare(`SELECT COUNT(*) AS n FROM clicks`),
@@ -52,7 +55,7 @@ export class ClickStore {
     if (this.buffer.length === 0) return 0;
     const rows = this.buffer;
     this.buffer = [];
-    this.db.transaction(() => { for (const c of rows) this.stmt.insert.run(c.code, c.at, c.visitor, c.referrer, c.device, c.code); });
+    this.db.transaction(() => { for (const c of rows) this.stmt.insert.run(c.code, c.at, c.visitor, c.referrer, c.device, c.target_index ?? null, c.country ?? null, c.code); });
     return rows.length;
   }
 
@@ -102,7 +105,31 @@ export class ClickStore {
       byDay: [...oldDays, .../** @type {{ day: number, clicks: number, visitors: number }[]} */ (this.stmt.byDay.all(code, since))].map((r) => ({ day: new Date(Number(r.day)).toISOString().slice(0, 10), clicks: Number(r.clicks), visitors: Number(r.visitors) })),
       byReferrer: /** @type {{ referrer: string, n: number }[]} */ (this.stmt.byReferrer.all(code, since)).map((r) => ({ referrer: r.referrer || null, clicks: n(r) })),
       byDevice: Object.fromEntries(/** @type {{ device: string, n: number }[]} */ (this.stmt.byDevice.all(code, since)).map((r) => [r.device, n(r)])),
+      byTarget: /** @type {{ target_index: number|null, n: number }[]} */ (this.stmt.byTarget.all(code, since)).map((r) => ({ targetIndex: r.target_index === null ? null : Number(r.target_index), clicks: n(r) })),
+      byCountry: /** @type {{ country: string, n: number }[]} */ (this.stmt.byCountry.all(code, since)).map((r) => ({ country: r.country, clicks: n(r) })),
     };
+  }
+
+  /**
+   * Raw click rows of one link in `[from, to)`, oldest first, read in pages so a long export never
+   * holds a statement open across the asynchronous writes of the response stream. Rolled-up days
+   * (older than CLICK_RAW_DAYS) have no per-click detail and are not part of it.
+   * @param {string} code
+   * @param {number} from
+   * @param {number} to
+   * @param {number} [pageSize]
+   * @returns {Generator<ClickRow[]>}
+   */
+  *exportPages(code, from, to, pageSize = 1_000) {
+    this.flush();
+    let after = 0;
+    for (;;) {
+      const rows = /** @type {ClickRow[]} */ (this.stmt.exportPage.all(code, from, to, after, pageSize));
+      if (rows.length === 0) return;
+      yield rows;
+      if (rows.length < pageSize) return;
+      after = Number(rows[rows.length - 1].id);
+    }
   }
 
   /**

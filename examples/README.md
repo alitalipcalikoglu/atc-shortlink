@@ -16,6 +16,13 @@ Scenario-driven walkthroughs of every feature. Requests to `/v1/*` need `Authori
 | [Click recording and roll-up](click-recording.md) | Buffered click rows, the exact counter, daily roll-up of old clicks |
 | [Operations](operations.md) | Health, readiness, metrics, environment, PM2, Docker, reverse proxy |
 | [Audit events](audit-events.md) | Which write actions are forwarded to the audit service, event shape, configuration |
+| [UTM handling](utm.md) | `utm: passthrough \| strip \| fixed`, `utmParams`, what reaches the destination |
+| [Targeting and A/B splits](targeting.md) | `targets` by country, device and language, weights, the sticky `sl_ab` cookie, `targetIndex` in stats |
+| [Custom domains](custom-domains.md) | `PUBLIC_HOSTS`, `domain` per link, host matching, statistics per domain |
+| [Password and interstitial pages](password-and-interstitial.md) | Protected links, the form, the rate limit, the preview-before-redirect page |
+| [Click webhooks](click-webhooks.md) | `webhookUrl`, batching, the v2 signature and how to verify it, SSRF rules |
+| [Click export](click-export.md) | CSV and NDJSON downloads of raw clicks with a time window |
+| [Dedupe](dedupe.md) | `dedupe: true` returns the existing link for the same URL and domain |
 
 Set up once for the examples:
 

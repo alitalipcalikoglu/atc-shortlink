@@ -55,15 +55,17 @@ poll at any interval: read-only, no mutation, no discarded in-flight work.
 ## Graceful shutdown
 `SIGTERM`/`SIGINT` → `Application.shutdown(reason)` (idempotent guard). Order: stop the maintenance
 timer → `await this.app.close()` (Fastify drains in-flight requests, including any redirect
-mid-click-write) → `this.clicks.close()` (last click flush) → `await this.audit.drain({ timeoutMs:
+mid-click-write) → `this.clicks.close()` (last click flush) → `await this.webhooks.stop()` (one last
+click-webhook delivery, bounded by `CLICK_WEBHOOK_TIMEOUT_MS`) → `await this.audit.drain({ timeoutMs:
 AUDIT_DRAIN_MS })` (keeps delivering the buffered audit events with backoff until the buffer is empty or
 the budget is spent) → `await this.audit.close()` (one last request per pending batch, no backoff; what
 still fails is lost and logged once) → `this.db.close()`. The force-exit timer is derived, not fixed:
 `Config.forceExitMs` = 5 000 (request drain) + `SAFE_BROWSING_TIMEOUT_MS` (3 000, the outbound call a
-create may wait on) + `CLICK_FLUSH_MS` (1 000) + `AUDIT_DRAIN_MS` (5 000) + 5 000 margin = 19 000 ms by
+create may wait on) + `CLICK_FLUSH_MS` (1 000) + `CLICK_WEBHOOK_TIMEOUT_MS` (5 000, counted even when
+webhooks are off) + `AUDIT_DRAIN_MS` (5 000) + 5 000 margin = 24 000 ms by
 default (`process.exit(1)` if shutdown hangs past it). `unhandledRejection` routes through the same
 graceful path and exits 1; `uncaughtException` calls `process.exit(1)` immediately, skipping drain and
-final audit flush. PM2 `kill_timeout: 25000`ms in `ecosystem.config.cjs` stays above the default
+final audit flush. PM2 `kill_timeout: 30000`ms in `ecosystem.config.cjs` stays above the default
 force-exit (`test/shutdown.test.js` checks it).
 
 ## Resource limits
@@ -137,10 +139,13 @@ strings; nothing else in the platform holds a foreign key into this database).
   this one, unlike `clicks_total`).
 - `shortlink_click_rows` — durable, total row count in the `clicks` table.
 - `shortlink_process_uptime_seconds` — process-local (`process.uptime()`), resets on restart.
+- `shortlink_click_webhook_events_total{result="delivered"|"failed"|"dropped"}` and
+  `shortlink_click_webhook_pending` — only with `CLICK_WEBHOOK_SECRET`; process-local, reset on restart
+  (the webhook queue lives in memory; what is pending at a crash is lost, a graceful stop makes one last
+  delivery attempt).
 
-Unlike `atc-flags`, `atc-shortlink` has **no process-local counters exposed in `/metrics`** — every number
-above is a live database read, so restarting the process (or running a second one) does not change
-what `/metrics` reports.
+Apart from the webhook counters and the Safe Browsing counters, every number above is a live database
+read, so restarting the process (or running a second one) does not change what `/metrics` reports.
 
 ## Logging
 Same as `atc-flags`: Fastify default request logger, `requestIdHeader: 'x-request-id'`, `genReqId:

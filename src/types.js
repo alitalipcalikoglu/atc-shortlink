@@ -39,6 +39,13 @@
  * @property {number} safeBrowsingTimeoutMs
  * @property {number} maxUrlLength
  * @property {boolean} defaultPermanent
+ * @property {boolean} safeBrowsingFailClosed  Refuse (503) instead of accepting when Safe Browsing cannot be asked.
+ * @property {string[]} publicHosts     Extra hosts links may be served on (`PUBLIC_HOSTS`), lower-case.
+ * @property {number} abCookieDays      Lifetime of the `sl_ab` cookie that keeps a visitor's A/B choice.
+ * @property {number} interstitialSeconds  Interstitial page auto-forward delay; 0 = no auto-forward.
+ * @property {number} passwordRateLimitMax  Password attempts per address and link per 15 minutes.
+ * @property {boolean} allowInsecureUrls  `ALLOW_INSECURE_URLS`: http webhook URLs (local installs only).
+ * @property {{ secret: string|null, allowedHosts: string[], flushMs: number, timeoutMs: number }} clickWebhook
  */
 
 /** @typedef {import('./config.js').Config} Config */
@@ -58,6 +65,22 @@
  * @property {string} created_by     API key id.
  * @property {number} created_at
  * @property {number} updated_at
+ * @property {UtmMode} utm_mode
+ * @property {string|null} utm_params   JSON object of utm_* values (fixed mode).
+ * @property {string|null} targets      JSON array of {@link Target}.
+ * @property {string|null} domain       Host the link is served on; null = the PUBLIC_BASE_URL host.
+ * @property {string|null} password_hash  scrypt$N$r$p$salt$hash.
+ * @property {number} interstitial      1 = preview page before the redirect.
+ * @property {string|null} webhook_url
+ */
+
+/** @typedef {'passthrough'|'strip'|'fixed'} UtmMode */
+
+/**
+ * @typedef {object} Target
+ * @property {{ country?: string[], device?: string[], lang?: string[] }} match  Every listed criterion must fit; empty = always.
+ * @property {string} url
+ * @property {number} [weight]
  */
 
 /** @typedef {'active'|'disabled'|'expired'|'exhausted'} LinkStatus */
@@ -72,6 +95,8 @@
  * @property {string} visitor        Salted hash of address + user agent.
  * @property {string|null} referrer  Host only.
  * @property {Device} device
+ * @property {number|null} [target_index]  Index of the target that served the click; null = the link's own url.
+ * @property {string|null} [country]       ISO country from the `X-Geo-Country` header, when present.
  */
 
 /**
@@ -83,6 +108,21 @@
  * @property {number|null} [maxClicks]
  * @property {string[]} [tags]
  * @property {string|null} [note]
+ * @property {UtmMode} [utm]
+ * @property {Record<string, string>|null} [utmParams]
+ * @property {TargetInput[]|null} [targets]
+ * @property {string|null} [domain]
+ * @property {string|null} [password]   Plain text in; only the hash is stored.
+ * @property {boolean} [interstitial]
+ * @property {string|null} [webhookUrl]
+ * @property {boolean} [dedupe]          Return an existing identical link instead of creating one.
+ */
+
+/**
+ * @typedef {object} TargetInput
+ * @property {{ country?: string|string[], device?: string|string[], lang?: string|string[] }} [match]
+ * @property {string} url
+ * @property {number} [weight]
  */
 
 /**
@@ -94,6 +134,13 @@
  * @property {number|null} [maxClicks]
  * @property {string[]} [tags]
  * @property {string|null} [note]
+ * @property {UtmMode} [utm]
+ * @property {Record<string, string>|null} [utmParams]
+ * @property {TargetInput[]|null} [targets]
+ * @property {string|null} [domain]
+ * @property {string|null} [password]
+ * @property {boolean} [interstitial]
+ * @property {string|null} [webhookUrl]
  */
 
 /**
@@ -102,6 +149,7 @@
  * @property {string} [tag]
  * @property {LinkStatus} [status]
  * @property {string} [createdBy]
+ * @property {string|null} [domain]  null = links on the PUBLIC_BASE_URL host.
  */
 
 /** @typedef {import('fastify').FastifyBaseLogger} Logger */

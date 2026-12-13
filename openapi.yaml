@@ -13,7 +13,7 @@ info:
       Keys carry a role: `read`, `write`, or `readwrite` (satisfies both `read`- and `write`-gated
       routes). A key without the required role gets `403 FORBIDDEN`; a missing/invalid key gets
       `401 UNAUTHORIZED`.
-    - **Public zone** (`GET /{code}`, `GET /{code}/qr`, `GET /robots.txt`) — no authentication at
+    - **Public zone** (`GET`/`HEAD`/`POST /{code}`, `GET /{code}/qr`, `GET /robots.txt`) — no authentication at
       all, reachable by any browser, rate limited per client address instead of per key. `GET
       /health`, `GET /ready` and `GET /v1/info` are also unauthenticated (operational/discovery
       endpoints), but sit outside both the `/v1` management surface and the public redirect/QR
@@ -205,6 +205,11 @@ paths:
         `SLUG_RESERVED` when it collides with a reserved platform word (`v1`, `health`, `ready`,
         `metrics`, `qr`, `api`, `admin`, `favicon.ico`, `robots.txt`, `sitemap.xml`, `.well-known`,
         case-insensitively) or as `SLUG_TAKEN` when already in use.
+
+        With `dedupe: true`, an active link for the same normalised `url` on the same `domain`
+        is returned instead of a new one (`200`, `deduplicated: true`; the rest of the body,
+        `slug` included, is then ignored). Every target url is checked like `url`, Safe Browsing
+        included. `password` is stored as an scrypt hash only and never returned.
       tags: [Links]
       security:
         - ApiKeyAuth: []
@@ -216,6 +221,17 @@ paths:
             schema:
               $ref: '#/components/schemas/LinkCreate'
       responses:
+        '200':
+          description: '`dedupe: true` matched an existing active link; it is returned unchanged.'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [link, deduplicated]
+                properties:
+                  link:
+                    $ref: '#/components/schemas/Link'
+                  deduplicated: { type: boolean, enum: [true] }
         '201':
           description: Link created.
           headers:
@@ -230,8 +246,9 @@ paths:
                 properties:
                   link:
                     $ref: '#/components/schemas/Link'
+                  deduplicated: { type: boolean, enum: [false], description: Present only when `dedupe` was requested. }
         '400':
-          description: Bad request — one of `VALIDATION_FAILED`, `INVALID_URL`, `HOST_BLOCKED`, `URL_UNSAFE` (listed by Safe Browsing, only with `SAFE_BROWSING_API_KEY`), `INVALID_EXPIRY`, or `SLUG_RESERVED` (see description).
+          description: Bad request — one of `VALIDATION_FAILED`, `INVALID_URL`, `HOST_BLOCKED`, `URL_UNSAFE` (listed by Safe Browsing, only with `SAFE_BROWSING_API_KEY`), `INVALID_EXPIRY`, `INVALID_UTM`, `INVALID_TARGETS`, `DOMAIN_NOT_ALLOWED`, `INVALID_PASSWORD`, `INVALID_WEBHOOK_URL`, `WEBHOOKS_DISABLED`, or `SLUG_RESERVED` (see description).
           content:
             application/json:
               schema:
@@ -244,6 +261,8 @@ paths:
           $ref: '#/components/responses/SlugTaken'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/UrlCheckUnavailable'
 
     get:
       operationId: atc-shortlink.links.list
@@ -258,6 +277,7 @@ paths:
         - $ref: '#/components/parameters/ListTag'
         - $ref: '#/components/parameters/ListStatus'
         - $ref: '#/components/parameters/ListCreatedBy'
+        - $ref: '#/components/parameters/ListDomain'
         - $ref: '#/components/parameters/ListLimit'
         - $ref: '#/components/parameters/ListCursor'
       responses:
@@ -328,6 +348,7 @@ paths:
                       properties:
                         index: { type: integer, minimum: 0 }
                         link: { $ref: '#/components/schemas/Link' }
+                        deduplicated: { type: boolean, enum: [true], description: The item matched an existing link (`dedupe`). }
                         error:
                           type: object
                           required: [code, message]
@@ -352,6 +373,8 @@ paths:
                 $ref: '#/components/schemas/ErrorEnvelope'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/UrlCheckUnavailable'
 
   /v1/links/{code}:
     get:
@@ -392,7 +415,8 @@ paths:
       description: |
         Requires the `write` role. Partial update — every property is optional but at least one
         must be present; only the properties given are changed. `enabled` and `slug`-independent
-        fields only; the code/slug itself is never patchable.
+        fields only; the code/slug itself is never patchable. `password: null` removes the password,
+        `targets: null` or `[]` removes the targets; leaving `utm: fixed` drops the fixed values.
       tags: [Links]
       security:
         - ApiKeyAuth: []
@@ -417,7 +441,7 @@ paths:
                   link:
                     $ref: '#/components/schemas/Link'
         '400':
-          description: One of `VALIDATION_FAILED`, `INVALID_URL`, `HOST_BLOCKED`, `URL_UNSAFE`, or `INVALID_EXPIRY`.
+          description: One of `VALIDATION_FAILED`, `INVALID_URL`, `HOST_BLOCKED`, `URL_UNSAFE`, `INVALID_EXPIRY`, `INVALID_UTM`, `INVALID_TARGETS`, `DOMAIN_NOT_ALLOWED`, `INVALID_PASSWORD`, `INVALID_WEBHOOK_URL`, `WEBHOOKS_DISABLED`.
           content:
             application/json:
               schema:
@@ -430,6 +454,8 @@ paths:
           $ref: '#/components/responses/LinkNotFound'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/UrlCheckUnavailable'
 
     delete:
       operationId: atc-shortlink.links.delete
@@ -476,6 +502,58 @@ paths:
                 $ref: '#/components/schemas/LinkStats'
         '400':
           $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/LinkNotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /v1/links/{code}/clicks/export:
+    get:
+      operationId: atc-shortlink.links.exportClicks
+      summary: Export the raw clicks of a link
+      description: |
+        Requires `read` access. Streams the raw click rows of the link, oldest first, as CSV
+        (default) or NDJSON, with `Content-Disposition: attachment`, `Cache-Control: no-store` and
+        `X-Content-Type-Options: nosniff`. `from` (inclusive) and `to` (exclusive) are ISO 8601
+        timestamps; both optional. Only raw rows are exported: days older than `CLICK_RAW_DAYS`
+        are rolled up and have no per-click detail. CSV cells that start with `=`, `+`, `-` or `@`
+        are prefixed with `'` so a spreadsheet does not evaluate them.
+      tags: [Stats]
+      security:
+        - ApiKeyAuth: []
+      x-stack-visibility: authenticated
+      parameters:
+        - $ref: '#/components/parameters/CodeParam'
+        - name: format
+          in: query
+          schema: { type: string, enum: [csv, ndjson], default: csv }
+        - name: from
+          in: query
+          schema: { type: string, maxLength: 40 }
+        - name: to
+          in: query
+          schema: { type: string, maxLength: 40 }
+      responses:
+        '200':
+          description: 'CSV columns: `at,visitor,referrer,device,country,target_index`. NDJSON: one `ClickRecent` object per line.'
+          headers:
+            Content-Disposition:
+              schema: { type: string, example: 'attachment; filename="abc1234-clicks.csv"' }
+          content:
+            text/csv:
+              schema: { type: string }
+            application/x-ndjson:
+              schema: { type: string }
+        '400':
+          description: '`VALIDATION_FAILED` (unknown format or parameter) or `INVALID_RANGE` (unparsable timestamp, `from` not before `to`).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -644,6 +722,24 @@ paths:
         unknown code — `404 LINK_NOT_FOUND` — rather than a `400`, so probing does not distinguish
         "malformed" from "well-formed but absent."
 
+        Link options change the redirect branch:
+
+        - **Targets**: the destination is chosen per visit from `targets` (country from the
+          `X-Geo-Country` header the gateway sets, device class from the `User-Agent`, primary
+          language of `Accept-Language`), split by `weight`, with the link's `url` as fallback. A
+          weighted draw sets the sticky `sl_ab` cookie (`AB_COOKIE_DAYS`, HttpOnly, SameSite=Lax,
+          Secure on an https `PUBLIC_BASE_URL`). A link with targets is never shared-cached.
+        - **UTM**: `passthrough` copies `utm_*` query parameters of this request onto the
+          destination, `strip` removes `utm_*` from it, `fixed` replaces them with `utmParams`.
+        - **Domain**: a link with `domain` answers only on that host; a host outside
+          `PUBLIC_HOSTS` counts as the `PUBLIC_BASE_URL` host. Any other combination is `404`.
+        - **Password**: `200 text/html` with a script-free form (CSP `default-src 'none'`,
+          `form-action 'self'`); nothing is counted until `POST /{code}` succeeds. The preview
+          of a protected link is the same form, never the destination.
+        - **Interstitial**: the visit is counted and `200 text/html` shows the destination with
+          a continue link, forwarding after `INTERSTITIAL_SECONDS` (`<meta http-equiv="refresh">`,
+          no script; `0` = no automatic forward).
+
         Rate limited per client address (the public bucket, `REDIRECT_RATE_LIMIT_MAX`).
       tags: [Redirect]
       security: []
@@ -668,7 +764,7 @@ paths:
             Cache-Control:
               schema: { type: string, example: 'private, max-age=0, no-cache' }
         '200':
-          description: Preview page (preview branch — code ends with `+`).
+          description: Preview page (preview branch — code ends with `+`), the password form, or the interstitial page.
           content:
             text/html:
               schema:
@@ -681,6 +777,76 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    head:
+      operationId: atc-shortlink.redirect.head
+      summary: Check where a short link leads, without counting a click
+      description: |
+        Answers what `GET` would (status, `Location`) without recording a click, consuming
+        `maxClicks` or setting the `sl_ab` cookie. Password, interstitial and preview answers are
+        `200 text/html` with no body.
+      tags: [Redirect]
+      security: []
+      x-stack-visibility: public
+      parameters:
+        - $ref: '#/components/parameters/PublicCodeParam'
+      responses:
+        '200':
+          description: The link answers with a page (password, interstitial, preview).
+        '301':
+          description: Permanent redirect.
+        '302':
+          description: Temporary redirect.
+        '404':
+          $ref: '#/components/responses/LinkNotFound'
+        '410':
+          $ref: '#/components/responses/LinkGone'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    post:
+      operationId: atc-shortlink.redirect.unlock
+      summary: Submit the password of a protected link
+      description: |
+        The password form posts here (`application/x-www-form-urlencoded`, `password` only, 4 KiB
+        body limit). Rate limited per client address and link: `PASSWORD_RATE_LIMIT_MAX` attempts
+        per 15 minutes, successful ones included. A correct password counts the click and answers
+        `303` to the destination (or the interstitial page); a wrong one answers `401` with the
+        form again. A link without a password answers `303` to `/{code}`.
+      tags: [Redirect]
+      security: []
+      x-stack-visibility: public
+      parameters:
+        - $ref: '#/components/parameters/PublicCodeParam'
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [password]
+              properties:
+                password: { type: string, maxLength: 200 }
+      responses:
+        '200':
+          description: Interstitial page (correct password, link with `interstitial`).
+          content:
+            text/html:
+              schema: { type: string }
+        '303':
+          description: 'Correct password; `Location` is the destination. `Cache-Control: no-store`.'
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          description: Wrong password; the form again.
+          content:
+            text/html:
+              schema: { type: string }
+        '404':
+          $ref: '#/components/responses/LinkNotFound'
+        '410':
+          $ref: '#/components/responses/LinkGone'
         '429':
           $ref: '#/components/responses/RateLimited'
 
@@ -802,6 +968,12 @@ components:
         type: string
         pattern: '^[A-Za-z0-9_-]{1,64}$'
 
+    ListDomain:
+      name: domain
+      in: query
+      description: Only links served on this host (the `PUBLIC_BASE_URL` host = links without a domain).
+      schema: { type: string, minLength: 1, maxLength: 253 }
+
     ListLimit:
       name: limit
       in: query
@@ -858,6 +1030,13 @@ components:
         - createdBy
         - createdAt
         - updatedAt
+        - domain
+        - utm
+        - utmParams
+        - targets
+        - passwordProtected
+        - interstitial
+        - webhookUrl
       properties:
         code:
           $ref: '#/components/schemas/Code'
@@ -882,6 +1061,86 @@ components:
         createdBy: { type: string, description: Id of the API key that created the link. }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
+        domain: { type: [string, 'null'], description: 'Host the link is served on; null = the `PUBLIC_BASE_URL` host. `shortUrl`, `previewUrl` and `qrUrl` use it.' }
+        utm:
+          $ref: '#/components/schemas/UtmMode'
+        utmParams:
+          oneOf:
+            - $ref: '#/components/schemas/UtmParams'
+            - type: 'null'
+        targets:
+          type: array
+          items:
+            $ref: '#/components/schemas/Target'
+        passwordProtected: { type: boolean, description: The link has a password (the hash is never returned). }
+        interstitial: { type: boolean }
+        webhookUrl: { type: [string, 'null'] }
+
+    UtmMode:
+      type: string
+      enum: [passthrough, strip, fixed]
+      description: '`passthrough` (default) copies incoming `utm_*` parameters onto the destination; `strip` removes `utm_*` from it; `fixed` replaces them with `utmParams`.'
+
+    UtmParams:
+      type: object
+      additionalProperties: false
+      description: Only with `utm` `fixed`.
+      properties:
+        utm_source: { type: string, minLength: 1, maxLength: 200 }
+        utm_medium: { type: string, minLength: 1, maxLength: 200 }
+        utm_campaign: { type: string, minLength: 1, maxLength: 200 }
+        utm_term: { type: string, minLength: 1, maxLength: 200 }
+        utm_content: { type: string, minLength: 1, maxLength: 200 }
+        utm_id: { type: string, minLength: 1, maxLength: 200 }
+
+    Target:
+      type: object
+      additionalProperties: false
+      required: [url]
+      description: |
+        Every listed criterion must fit; no criteria = everyone. Matching targets share the
+        traffic by `weight`; below a total of 100 the rest goes to the link's `url`.
+      properties:
+        url: { type: string, minLength: 8, maxLength: 8192, description: Checked like the link url. }
+        weight: { type: integer, minimum: 1, maximum: 100, default: 100 }
+        match:
+          type: object
+          additionalProperties: false
+          properties:
+            country:
+              description: ISO 3166-1 alpha-2 codes (from `X-Geo-Country`).
+              oneOf:
+                - { type: string, pattern: '^[A-Za-z]{2}$' }
+                - { type: array, minItems: 1, maxItems: 50, items: { type: string, pattern: '^[A-Za-z]{2}$' } }
+            device:
+              oneOf:
+                - $ref: '#/components/schemas/Device'
+                - { type: array, minItems: 1, maxItems: 50, items: { $ref: '#/components/schemas/Device' } }
+            lang:
+              description: Primary language subtags of `Accept-Language`.
+              oneOf:
+                - { type: string, pattern: '^[A-Za-z]{2,3}$' }
+                - { type: array, minItems: 1, maxItems: 50, items: { type: string, pattern: '^[A-Za-z]{2,3}$' } }
+
+    LinkOptions:
+      type: object
+      description: Fields shared by create and patch.
+      properties:
+        utm:
+          $ref: '#/components/schemas/UtmMode'
+        utmParams:
+          oneOf:
+            - $ref: '#/components/schemas/UtmParams'
+            - type: 'null'
+        targets:
+          type: [array, 'null']
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/Target'
+        domain: { type: [string, 'null'], maxLength: 253, description: 'Must be the `PUBLIC_BASE_URL` host or one of `PUBLIC_HOSTS` (`DOMAIN_NOT_ALLOWED`).' }
+        password: { type: [string, 'null'], minLength: 4, maxLength: 200, description: Stored as an scrypt hash; null removes it. }
+        interstitial: { type: boolean }
+        webhookUrl: { type: [string, 'null'], maxLength: 2048, description: 'https, host in `CLICK_WEBHOOK_ALLOWED_HOSTS`; needs `CLICK_WEBHOOK_SECRET` (`WEBHOOKS_DISABLED`).' }
 
     LinkCreate:
       type: object
@@ -899,6 +1158,14 @@ components:
           maxItems: 20
           items: { type: string, minLength: 1, maxLength: 40, pattern: '^[^,]+$' }
         note: { type: [string, 'null'], maxLength: 500 }
+        utm: { $ref: '#/components/schemas/LinkOptions/properties/utm' }
+        utmParams: { $ref: '#/components/schemas/LinkOptions/properties/utmParams' }
+        targets: { $ref: '#/components/schemas/LinkOptions/properties/targets' }
+        domain: { $ref: '#/components/schemas/LinkOptions/properties/domain' }
+        password: { $ref: '#/components/schemas/LinkOptions/properties/password' }
+        interstitial: { type: boolean }
+        webhookUrl: { $ref: '#/components/schemas/LinkOptions/properties/webhookUrl' }
+        dedupe: { type: boolean, description: Return an active link for the same normalised url and domain instead of creating one. }
 
     LinkPatch:
       type: object
@@ -916,6 +1183,13 @@ components:
           maxItems: 20
           items: { type: string, minLength: 1, maxLength: 40, pattern: '^[^,]+$' }
         note: { type: [string, 'null'], maxLength: 500 }
+        utm: { $ref: '#/components/schemas/LinkOptions/properties/utm' }
+        utmParams: { $ref: '#/components/schemas/LinkOptions/properties/utmParams' }
+        targets: { $ref: '#/components/schemas/LinkOptions/properties/targets' }
+        domain: { $ref: '#/components/schemas/LinkOptions/properties/domain' }
+        password: { $ref: '#/components/schemas/LinkOptions/properties/password' }
+        interstitial: { type: boolean }
+        webhookUrl: { $ref: '#/components/schemas/LinkOptions/properties/webhookUrl' }
 
     LinkList:
       type: object
@@ -931,13 +1205,15 @@ components:
 
     ClickRecent:
       type: object
-      required: [at, visitor, referrer, device]
+      required: [at, visitor, referrer, device, country, targetIndex]
       properties:
         at: { type: string, format: date-time }
         visitor: { type: string, description: 'Keyed HMAC hash of (address, user agent) — never the raw address.' }
         referrer: { type: [string, 'null'], description: Referrer hostname, or null when absent/invalid/same-origin. }
         device:
           $ref: '#/components/schemas/Device'
+        country: { type: [string, 'null'], description: '`X-Geo-Country` of the request, when present.' }
+        targetIndex: { type: [integer, 'null'], description: Index into `targets` that served the click; null = the link url. }
 
     ByDayEntry:
       type: object
@@ -956,7 +1232,7 @@ components:
 
     LinkStats:
       type: object
-      required: [code, days, since, total, clicks, visitors, bots, byDay, byReferrer, byDevice, recent]
+      required: [code, days, since, total, clicks, visitors, bots, byDay, byReferrer, byDevice, byTarget, byCountry, recent]
       properties:
         code:
           $ref: '#/components/schemas/Code'
@@ -980,6 +1256,25 @@ components:
           type: object
           additionalProperties: { type: integer }
           description: Click count per `Device` value within the window, bots included.
+        byTarget:
+          type: array
+          description: Non-bot raw clicks in the window per serving target (`targetIndex` null = the link url).
+          items:
+            type: object
+            required: [targetIndex, clicks]
+            properties:
+              targetIndex: { type: [integer, 'null'] }
+              clicks: { type: integer }
+        byCountry:
+          type: array
+          maxItems: 20
+          description: Top 20 countries (non-bot raw clicks with an `X-Geo-Country`).
+          items:
+            type: object
+            required: [country, clicks]
+            properties:
+              country: { type: string }
+              clicks: { type: integer }
         recent:
           type: array
           maxItems: 20
@@ -989,17 +1284,18 @@ components:
 
     TopLink:
       type: object
-      required: [code, url, clicks, shortUrl]
+      required: [code, url, domain, clicks, shortUrl]
       properties:
         code:
           $ref: '#/components/schemas/Code'
         url: { type: string }
+        domain: { type: [string, 'null'] }
         clicks: { type: integer, description: Non-bot clicks within the window. }
         shortUrl: { type: string }
 
     StatsOverview:
       type: object
-      required: [days, since, links, clicksInWindow, topLinks]
+      required: [days, since, links, clicksInWindow, topLinks, byDomain]
       properties:
         days: { type: integer }
         since: { type: string, format: date-time }
@@ -1016,6 +1312,17 @@ components:
           maxItems: 10
           items:
             $ref: '#/components/schemas/TopLink'
+          description: Raw rows plus rolled-up days (`click_days`), so windows longer than `CLICK_RAW_DAYS` are complete.
+        byDomain:
+          type: array
+          description: Non-bot clicks in the window per serving host (raw rows plus rolled-up days, attributed to the link's current domain).
+          items:
+            type: object
+            required: [domain, links, clicks]
+            properties:
+              domain: { type: string }
+              links: { type: integer }
+              clicks: { type: integer }
 
     ErrorEnvelope:
       type: object
@@ -1029,9 +1336,11 @@ components:
               type: string
               description: >-
                 Stable machine-readable code: `VALIDATION_FAILED`, `SLUG_RESERVED`, `INVALID_URL`, `HOST_BLOCKED`,
-                `URL_UNSAFE`, `INVALID_EXPIRY`, `QR_TOO_LONG`, `INVALID_CURSOR` (400); `UNAUTHORIZED` (401);
+                `URL_UNSAFE`, `INVALID_EXPIRY`, `QR_TOO_LONG`, `INVALID_CURSOR`, `INVALID_UTM`, `INVALID_TARGETS`,
+                `DOMAIN_NOT_ALLOWED`, `INVALID_PASSWORD`, `INVALID_WEBHOOK_URL`, `WEBHOOKS_DISABLED`, `INVALID_RANGE` (400); `UNAUTHORIZED` (401);
                 `FORBIDDEN` (403); `LINK_NOT_FOUND`, `NOT_FOUND` (unknown route, 404); `SLUG_TAKEN`,
-                `IDEMPOTENCY_MISMATCH`, `IDEMPOTENCY_IN_PROGRESS` (409); `LINK_GONE` (410); `RATE_LIMITED` (429).
+                `IDEMPOTENCY_MISMATCH`, `IDEMPOTENCY_IN_PROGRESS` (409); `LINK_GONE` (410); `RATE_LIMITED` (429);
+                `URL_CHECK_UNAVAILABLE` (503, `SAFE_BROWSING_FAIL_CLOSED`).
             message: { type: string }
             details:
               description: Present only for a subset of codes (validation failures, link-gone status, patch context).
@@ -1113,6 +1422,15 @@ components:
             $ref: '#/components/schemas/ErrorEnvelope'
           example:
             error: { code: LINK_GONE, message: 'link is expired', details: { status: expired } }
+
+    UrlCheckUnavailable:
+      description: '`URL_CHECK_UNAVAILABLE` — Safe Browsing could not be asked and `SAFE_BROWSING_FAIL_CLOSED` is on.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            error: { code: URL_CHECK_UNAVAILABLE, message: 'the url reputation check is unavailable; try again later' }
 
     SlugTaken:
       description: Requested `slug` is already in use by another link.

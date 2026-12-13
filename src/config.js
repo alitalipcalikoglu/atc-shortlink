@@ -37,6 +37,13 @@ export class Config {
     this.safeBrowsingTimeoutMs = v.safeBrowsingTimeoutMs;
     this.maxUrlLength = v.maxUrlLength;
     this.defaultPermanent = v.defaultPermanent;
+    this.safeBrowsingFailClosed = v.safeBrowsingFailClosed;
+    this.publicHosts = v.publicHosts;
+    this.abCookieDays = v.abCookieDays;
+    this.interstitialSeconds = v.interstitialSeconds;
+    this.passwordRateLimitMax = v.passwordRateLimitMax;
+    this.allowInsecureUrls = v.allowInsecureUrls;
+    this.clickWebhook = v.clickWebhook;
     if (this.clickRawDays > this.clickRetentionDays) throw new ConfigError('CLICK_RAW_DAYS must not exceed CLICK_RETENTION_DAYS');
     Object.freeze(this);
   }
@@ -50,10 +57,16 @@ export class Config {
    * Force-exit budget of a graceful shutdown: the request drain plus the one outbound call a request
    * may wait on (the Safe Browsing lookup of a create, `SAFE_BROWSING_TIMEOUT_MS`, counted whether or
    * not the check is enabled so the budget does not shrink when it is turned on), one click flush
-   * (`CLICK_FLUSH_MS`), the audit drain budget and a margin for the close calls. PM2's `kill_timeout`
-   * in `ecosystem.config.cjs` must exceed it.
+   * (`CLICK_FLUSH_MS`), the final click-webhook delivery (`CLICK_WEBHOOK_TIMEOUT_MS`, counted whether or
+   * not webhooks are enabled, like the Safe Browsing timeout), the audit drain budget and a margin for
+   * the close calls. PM2's `kill_timeout` in `ecosystem.config.cjs` must exceed it.
    */
-  get forceExitMs() { return Config.REQUEST_DRAIN_MS + this.safeBrowsingTimeoutMs + this.clickFlushMs + this.auditDrainMs + Config.SHUTDOWN_MARGIN_MS; }
+  get forceExitMs() { return Config.REQUEST_DRAIN_MS + this.safeBrowsingTimeoutMs + this.clickFlushMs + this.clickWebhook.timeoutMs + this.auditDrainMs + Config.SHUTDOWN_MARGIN_MS; }
+
+  /** Every host a link may be served on: the `PUBLIC_BASE_URL` host first, then `PUBLIC_HOSTS`. */
+  get allHosts() {
+    return [this.publicHost, ...this.publicHosts.filter((h) => h !== this.publicHost)];
+  }
 
   /** Host part of the public base URL, lower-case. */
   get publicHost() {
@@ -103,7 +116,43 @@ export class Config {
       defaultPermanent: r.boolean('DEFAULT_PERMANENT', false),
       safeBrowsingApiKey: r.optional('SAFE_BROWSING_API_KEY') || null,
       safeBrowsingTimeoutMs: r.integer('SAFE_BROWSING_TIMEOUT_MS', 3_000, { min: 200, max: 30_000 }),
+      safeBrowsingFailClosed: r.boolean('SAFE_BROWSING_FAIL_CLOSED', false),
+      publicHosts: Config.#hosts(r.optional('PUBLIC_HOSTS'), 'PUBLIC_HOSTS'),
+      abCookieDays: r.integer('AB_COOKIE_DAYS', 30, { min: 1, max: 365 }),
+      interstitialSeconds: r.integer('INTERSTITIAL_SECONDS', 5, { min: 0, max: 60 }),
+      passwordRateLimitMax: r.integer('PASSWORD_RATE_LIMIT_MAX', 10, { min: 1, max: 1_000 }),
+      allowInsecureUrls: r.boolean('ALLOW_INSECURE_URLS', false),
+      clickWebhook: Config.#clickWebhook(r),
     });
+  }
+
+  /**
+   * Click webhooks are on when `CLICK_WEBHOOK_SECRET` is set; then `CLICK_WEBHOOK_ALLOWED_HOSTS` (the
+   * SSRF allowlist) is required too.
+   * @param {EnvReader} r
+   * @returns {{ secret: string|null, allowedHosts: string[], flushMs: number, timeoutMs: number }}
+   */
+  static #clickWebhook(r) {
+    const secret = r.optional('CLICK_WEBHOOK_SECRET') || null;
+    const allowedHosts = Config.#hosts(r.optional('CLICK_WEBHOOK_ALLOWED_HOSTS'), 'CLICK_WEBHOOK_ALLOWED_HOSTS');
+    if (secret !== null && secret.length < Config.MIN_SECRET_LENGTH) throw new ConfigError(`CLICK_WEBHOOK_SECRET must be at least ${Config.MIN_SECRET_LENGTH} characters`);
+    if (secret !== null && allowedHosts.length === 0) throw new ConfigError('CLICK_WEBHOOK_SECRET needs CLICK_WEBHOOK_ALLOWED_HOSTS (the hosts webhook URLs may point at)');
+    return {
+      secret,
+      allowedHosts,
+      flushMs: r.integer('CLICK_WEBHOOK_FLUSH_MS', 5_000, { min: 200, max: 300_000 }),
+      timeoutMs: r.integer('CLICK_WEBHOOK_TIMEOUT_MS', 5_000, { min: 500, max: 30_000 }),
+    };
+  }
+
+  /**
+   * Comma-separated host names, lower-cased; each a plain DNS name (no scheme, port or path).
+   * @param {string} raw @param {string} name
+   */
+  static #hosts(raw, name) {
+    const hosts = raw.split(',').map((h) => h.trim().toLowerCase()).filter(Boolean);
+    for (const h of hosts) if (!/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/.test(h)) throw new ConfigError(`${name} entry "${h}" is not a host name`);
+    return [...new Set(hosts)];
   }
 
   /**

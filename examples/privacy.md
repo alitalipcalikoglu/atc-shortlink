@@ -7,7 +7,7 @@
 | time | IP address |
 | `visitor`: `HMAC-SHA256(HASH_SECRET, ip + "\n" + user agent)`, first 32 hex chars | user agent string |
 | referrer **host** (`instagram.com`) | full referrer URL, query strings |
-| device class (`mobile`, `desktop`, `bot`, `other`) | cookies (none are set), geolocation |
+| device class (`mobile`, `desktop`, `bot`, `other`), the country from the gateway's `X-Geo-Country` header when present, the target that served the click | cookies (only `sl_ab`, a random A/B key, for links with a weighted split), addresses or coordinates |
 
 The hash lets the statistics count distinct visitors and repeat visits, but nobody can recover an address from the log without `HASH_SECRET`, and the same visitor produces a different hash on every deployment with a different secret. Rotating `HASH_SECRET` resets unique-visitor continuity; it does not affect counts.
 

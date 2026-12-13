@@ -1,6 +1,7 @@
 import { readServiceVersion } from '@atc-web/atc-service-core/fastify';
 import { Config } from '../src/config.js';
 import { Database } from '../src/db.js';
+import { ClickWebhooks } from '../src/domain/click-webhooks.js';
 import { LinkService } from '../src/domain/link-service.js';
 import { Visitor } from '../src/domain/visitor.js';
 import { ShortlinkApi } from '../src/http/shortlink-api.js';
@@ -31,22 +32,27 @@ export function testConfig(overrides) {
   return Config.fromEnv(testEnv(overrides));
 }
 
-/** Wired domain objects over an in-memory database. @param {Record<string, string>} [overrides] */
-export function testService(overrides) {
+/**
+ * Wired domain objects over an in-memory database.
+ * @param {Record<string, string>} [overrides]
+ * @param {{ webhooks?: ClickWebhooks }} [deps]  A webhook queue with a fake transport, for example.
+ */
+export function testService(overrides, deps = {}) {
   const config = testConfig(overrides);
+  const webhooks = deps.webhooks ?? new ClickWebhooks({ ...config.clickWebhook, allowInsecure: config.allowInsecureUrls });
   const db = new Database(':memory:');
   const links = new LinkStore(db);
   const clicks = new ClickStore(db);
   const service = new LinkService({
-    db, links, clicks, visitor: new Visitor(config.hashSecret),
-    options: { codeLength: config.codeLength, publicHost: config.publicHost, blockedHosts: config.blockedHosts, maxUrlLength: config.maxUrlLength, defaultPermanent: config.defaultPermanent },
+    db, links, clicks, visitor: new Visitor(config.hashSecret), webhooks: webhooks.enabled ? webhooks : null,
+    options: { codeLength: config.codeLength, publicHost: config.publicHost, publicHosts: config.allHosts, blockedHosts: config.blockedHosts, maxUrlLength: config.maxUrlLength, defaultPermanent: config.defaultPermanent },
   });
-  return { config, db, links, clicks, service };
+  return { config, db, links, clicks, service, webhooks };
 }
 
 /** Fully wired Fastify app. @param {Record<string, string>} [overrides] @param {object} [deps] Extra constructor deps, e.g. an AuditClient. */
 export async function buildApp(overrides, deps = {}) {
-  const t = testService(overrides);
+  const t = testService(overrides, /** @type {{ webhooks?: ClickWebhooks }} */ (deps));
   const app = await new ShortlinkApi({ ...t, version: readServiceVersion(import.meta.url), ...deps }).build();
   await app.ready();
   return { app, ...t };

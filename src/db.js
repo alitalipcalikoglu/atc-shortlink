@@ -45,5 +45,20 @@ export class Database extends CoreDatabase {
     );
     CREATE INDEX click_days_day ON click_days (day);
     `,
+    `
+    -- v3: UTM handling, targeting, per-link domains, password and interstitial gates, click webhooks.
+    ALTER TABLE links ADD COLUMN utm_mode TEXT NOT NULL DEFAULT 'passthrough';
+    ALTER TABLE links ADD COLUMN utm_params TEXT;
+    ALTER TABLE links ADD COLUMN targets TEXT;
+    ALTER TABLE links ADD COLUMN domain TEXT;
+    ALTER TABLE links ADD COLUMN password_hash TEXT;
+    ALTER TABLE links ADD COLUMN interstitial INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE links ADD COLUMN webhook_url TEXT;
+    ALTER TABLE clicks ADD COLUMN target_index INTEGER;
+    ALTER TABLE clicks ADD COLUMN country TEXT;
+    -- dedupe lookups (same url + domain), per-domain statistics, export by time window
+    CREATE INDEX links_url ON links (url, domain);
+    CREATE INDEX links_domain ON links (domain);
+    `,
   ];
 }
