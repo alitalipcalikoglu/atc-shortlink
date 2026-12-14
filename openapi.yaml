@@ -115,7 +115,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [service, version, apiVersion, capabilities, schemaVersion, serviceCore]
+                required: [service, version, apiVersion, capabilities, schemaVersion, serviceCore, hosts]
                 properties:
                   service: { type: string, enum: [atc-shortlink] }
                   version:
@@ -125,14 +125,19 @@ paths:
                   capabilities:
                     type: array
                     items: { type: string }
-                    description: Static list; always `["qr-codes", "click-limits"]` for this service.
-                    example: [qr-codes, click-limits]
+                    description: Features of this instance; `click-webhooks` appears only when `CLICK_WEBHOOK_SECRET` is set.
+                    example: [qr-codes, click-limits, utm, targeting, custom-domains, password-links, interstitial, click-export, dedupe]
                   schemaVersion:
                     type: integer
                     description: The open SQLite database schema version (`PRAGMA user_version`).
                   serviceCore:
                     type: string
                     description: Version of `@atc-web/atc-service-core` actually running.
+                  hosts:
+                    type: array
+                    items: { type: string }
+                    description: Every host a link may be served on; the `PUBLIC_BASE_URL` host first (a link's `domain` null), then `PUBLIC_HOSTS`.
+                    example: [s.example.com, go.brand.example]
 
   /robots.txt:
     get:
@@ -1315,7 +1320,7 @@ components:
           description: Raw rows plus rolled-up days (`click_days`), so windows longer than `CLICK_RAW_DAYS` are complete.
         byDomain:
           type: array
-          description: Non-bot clicks in the window per serving host (raw rows plus rolled-up days, attributed to the link's current domain).
+          description: Non-bot clicks in the window per serving host (raw rows plus rolled-up days, by the host each click was served on; `domain` null = the `PUBLIC_BASE_URL` host).
           items:
             type: object
             required: [domain, links, clicks]

@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { NetGuard, Signer } from '@atc-web/atc-service-core/http';
 import { Config, ConfigError } from '../src/config.js';
+import { Database } from '../src/db.js';
 import { ClickWebhooks } from '../src/domain/click-webhooks.js';
 import { LinkError } from '../src/domain/errors.js';
 import { LinkRouter } from '../src/domain/link-router.js';
@@ -9,7 +13,9 @@ import { LinkService } from '../src/domain/link-service.js';
 import { PasswordHasher } from '../src/domain/password-hasher.js';
 import { UrlReputation } from '../src/domain/url-reputation.js';
 import { ClickExport } from '../src/http/click-export.js';
+import { ClickStore } from '../src/store/click-store.js';
 import { LinkStore } from '../src/store/link-store.js';
+import { WebhookQueueStore } from '../src/store/webhook-queue-store.js';
 import { READ_KEY, RW_KEY, WRITE_KEY, bearer, buildApp, testEnv } from './helpers.js';
 
 const json = (/** @type {import('light-my-request').Response} */ r) => JSON.parse(r.body);
@@ -23,12 +29,18 @@ async function create(app, payload) {
   return app.inject({ method: 'POST', url: '/v1/links', headers: bearer(RW_KEY), payload });
 }
 
-/** A webhook queue with a public-resolving guard and a recording transport. @param {{ fail?: 'retryable'|'fatal' }} [o] */
+/**
+ * A webhook queue with a public-resolving guard, a recording transport, a hand-moved clock and its own
+ * database (pass `db` to reopen the same queue).
+ * @param {{ fail?: 'retryable'|'fatal', db?: Database, clock?: { t: number } }} [o]
+ */
 function fakeWebhooks(o = {}) {
   /** @type {{ url: string, headers: Record<string, string>, body: string }[]} */
   const sent = [];
+  const clock = o.clock ?? { t: Date.now() };
+  const db = o.db ?? new Database(':memory:');
   const webhooks = new ClickWebhooks({
-    secret: SECRET, allowedHosts: ['hooks.example'], flushMs: 60_000, timeoutMs: 1000, log: quiet,
+    secret: SECRET, allowedHosts: ['hooks.example'], flushMs: 60_000, timeoutMs: 1000, log: quiet, queue: new WebhookQueueStore(db), now: () => clock.t,
     guard: new NetGuard({ allowedHosts: ['hooks.example'], lookup: /** @type {any} */ (async () => [{ address: '93.184.216.34', family: 4 }]) }),
     send: async (target, _method, headers, body) => {
       if (o.fail) throw Object.assign(new Error('receiver responded 503'), { retryable: o.fail === 'retryable' });
@@ -36,7 +48,7 @@ function fakeWebhooks(o = {}) {
       return { httpStatus: 200, response: '' };
     },
   });
-  return { webhooks, sent };
+  return { webhooks, sent, clock, db };
 }
 
 test('config: v3 variables have defaults and are validated', () => {
@@ -190,6 +202,41 @@ test('API: per-link domain from PUBLIC_HOSTS; served only on its host; stats and
   const list = json(await app.inject({ url: '/v1/links?domain=go.example', headers: bearer(READ_KEY) }));
   assert.deepEqual(list.items.map((/** @type {any} */ l) => l.code), ['dom']);
   assert.deepEqual(json(await app.inject({ url: '/v1/links?domain=s.test', headers: bearer(READ_KEY) })).items.map((/** @type {any} */ l) => l.code), ['prim']);
+
+  // Regression: a click keeps the domain it was served on; moving the link does not move its history.
+  assert.equal((await app.inject({ method: 'PATCH', url: '/v1/links/dom', headers: bearer(RW_KEY), payload: { domain: null } })).statusCode, 200);
+  const moved = json(await app.inject({ url: '/v1/stats', headers: bearer(READ_KEY) }));
+  assert.deepEqual(moved.byDomain.map((/** @type {any} */ d) => [d.domain, d.clicks]).sort(), [['go.example', 1], ['s.test', 1]]);
+  assert.deepEqual(json(await app.inject({ url: '/v1/info' })).hosts, ['s.test', 'go.example'], '/v1/info lists every serving host, the PUBLIC_BASE_URL host first');
+});
+
+test('regression: migration v4 backfills click domains from the link once, keeps roll-ups per domain', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sl-mig-'));
+  try {
+    const path = join(dir, 'm.db');
+    class V3 extends Database { static MIGRATIONS = Database.MIGRATIONS.slice(0, 3); }
+    const old = new V3(path);
+    const day = Date.parse('2026-01-01T00:00:00Z');
+    for (const [code, domain] of [['ma', 'go.example'], ['mb', null]]) {
+      old.prepare(`INSERT INTO links (code, url, created_by, created_at, updated_at, domain) VALUES (?, 'https://a.example/', 'k', 0, 0, ?)`).run(code, domain);
+      old.prepare(`INSERT INTO clicks (code, at, visitor, device) VALUES (?, ?, 'v', 'desktop')`).run(code, day + 1000);
+      old.prepare(`INSERT INTO click_days (code, day, clicks, bots, visitors) VALUES (?, ?, 4, 1, 2)`).run(code, day - 86_400_000);
+    }
+    old.close();
+    const db = new Database(path);
+    assert.deepEqual(db.prepare('SELECT code, domain FROM clicks ORDER BY code').all().map((r) => [r.code, r.domain]), [['ma', 'go.example'], ['mb', null]]);
+    assert.deepEqual(db.prepare('SELECT code, domain, clicks FROM click_days ORDER BY code').all().map((r) => [r.code, r.domain, r.clicks]), [['ma', 'go.example', 4], ['mb', '', 4]]);
+    const links = new LinkStore(db);
+    assert.deepEqual(links.byDomain(day - 2 * 86_400_000).map((d) => [d.domain, d.links, d.clicks]).sort(), [[null, 1, 5], ['go.example', 1, 5]]);
+    db.prepare(`UPDATE links SET domain = NULL WHERE code = 'ma'`).run();
+    assert.deepEqual(links.byDomain(day - 2 * 86_400_000).map((d) => [d.domain, d.clicks]).sort(), [[null, 5], ['go.example', 5]], 'the backfill ran once; a later move changes nothing');
+    const clicks = new ClickStore(db);
+    clicks.record({ code: 'ma', at: day + 2000, visitor: 'w', referrer: null, device: 'desktop', domain: null });
+    clicks.rollup(day + 86_400_000);
+    assert.deepEqual(db.prepare(`SELECT domain, clicks, visitors FROM click_days WHERE code = 'ma' AND day = ? ORDER BY domain`).all(day).map((r) => [r.domain, r.clicks, r.visitors]), [['', 1, 1], ['go.example', 1, 1]], 'a roll-up keeps each domain apart');
+    assert.equal(clicks.stats('ma', day - 2 * 86_400_000).byDay.find((d) => d.day === '2026-01-01')?.clicks, 2, 'per-day stats add the domains up');
+    db.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('API: password links answer a script-free form, verify on POST with a rate limit, count only after success', async (t) => {
@@ -279,22 +326,63 @@ test('click webhooks: validated on save, batched, signed with v2 over method, pa
   assert.equal(webhooks.delivered, 2);
   assert.match((await app.inject({ url: '/metrics', headers: bearer(READ_KEY) })).body, /shortlink_click_webhook_events_total\{result="delivered"\} 2/);
 
-  const flaky = fakeWebhooks({ fail: 'retryable' }).webhooks;
+  const { webhooks: flaky, clock } = fakeWebhooks({ fail: 'retryable' });
   flaky.enqueue('https://hooks.example/in', /** @type {any} */ ({ code: 'x' }));
   await flaky.flush();
+  assert.deepEqual([flaky.pending, flaky.retried], [1, 1], 'kept for a later try');
   await flaky.flush();
-  assert.equal(flaky.pending, 1, 'kept for the next flush while attempts remain');
+  assert.equal(flaky.retried, 1, 'not tried again before its backoff');
+  for (let i = 2; i < ClickWebhooks.MAX_ATTEMPTS; i += 1) {
+    clock.t += flaky.backoffMs(i - 1);
+    await flaky.flush();
+    assert.deepEqual([flaky.pending, flaky.retried], [1, i], `attempt ${i}: still kept`);
+  }
+  clock.t += flaky.backoffMs(ClickWebhooks.MAX_ATTEMPTS - 1);
   await flaky.flush();
   assert.deepEqual([flaky.pending, flaky.failed], [0, 1], `dropped after ${ClickWebhooks.MAX_ATTEMPTS} attempts`);
+  assert.deepEqual([flaky.backoffMs(1), flaky.backoffMs(2), flaky.backoffMs(20)], [120_000, 240_000, ClickWebhooks.MAX_BACKOFF_MS], 'exponential, capped');
   const fatal = fakeWebhooks({ fail: 'fatal' }).webhooks;
   fatal.enqueue('https://hooks.example/in', /** @type {any} */ ({ code: 'x' }));
   await fatal.stop();
   assert.deepEqual([fatal.pending, fatal.failed], [0, 1], 'a non-retryable failure drops at once; stop() makes the last attempt');
 
-  const privateGuard = new ClickWebhooks({ secret: SECRET, allowedHosts: ['hooks.example'], flushMs: 1000, timeoutMs: 1000, log: quiet, guard: new NetGuard({ allowedHosts: ['hooks.example'], lookup: /** @type {any} */ (async () => [{ address: '10.0.0.5', family: 4 }]) }), send: async () => { throw new Error('must not be called'); } });
+  const privateGuard = new ClickWebhooks({ secret: SECRET, allowedHosts: ['hooks.example'], flushMs: 1000, timeoutMs: 1000, log: quiet, queue: new WebhookQueueStore(new Database(':memory:')), guard: new NetGuard({ allowedHosts: ['hooks.example'], lookup: /** @type {any} */ (async () => [{ address: '10.0.0.5', family: 4 }]) }), send: async () => { throw new Error('must not be called'); } });
   privateGuard.enqueue('https://hooks.example/in', /** @type {any} */ ({ code: 'x' }));
   await privateGuard.flush();
   assert.equal(privateGuard.failed, 1, 'a host resolving to a private address is never contacted');
+});
+
+test('regression: click webhook events survive a restart and are delivered once, in order, with their seq', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sl-hooks-'));
+  try {
+    const path = join(dir, 'q.db');
+    const first = fakeWebhooks({ fail: 'retryable', db: new Database(path) });
+    for (const code of ['a', 'b', 'c']) first.webhooks.enqueue('https://hooks.example/in', /** @type {any} */ ({ code }));
+    await first.webhooks.stop();
+    assert.equal(first.webhooks.pending, 3, 'a failed delivery at shutdown keeps the events');
+    first.db.close();
+    const second = fakeWebhooks({ db: new Database(path), clock: { t: first.clock.t + 3_600_000 } });
+    assert.equal(second.webhooks.pending, 3, 'the queue is on disk');
+    await second.webhooks.flush();
+    assert.equal(second.sent.length, 1);
+    const events = JSON.parse(second.sent[0].body).events;
+    assert.deepEqual(events.map((/** @type {any} */ e) => e.code), ['a', 'b', 'c']);
+    assert.ok(events.every((/** @type {any} */ e, /** @type {number} */ i) => Number.isInteger(e.seq) && (i === 0 || e.seq > events[i - 1].seq)), 'each event carries its seq');
+    assert.equal(second.webhooks.pending, 0);
+    await second.webhooks.flush();
+    assert.equal(second.sent.length, 1, 'delivered once');
+    second.db.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('regression: the click webhook queue keeps at most MAX_QUEUE events per URL, dropping the oldest', async () => {
+  const { webhooks, sent } = fakeWebhooks();
+  const max = ClickWebhooks.MAX_QUEUE;
+  for (let i = 0; i < max + 7; i += 1) webhooks.enqueue('https://hooks.example/in', /** @type {any} */ ({ code: `c${i}` }));
+  await webhooks.flush();
+  assert.equal(webhooks.dropped, 7);
+  assert.equal(JSON.parse(sent[0].body).events[0].code, 'c7', 'the oldest go first');
+  assert.equal(webhooks.pending, max - ClickWebhooks.MAX_BATCH);
 });
 
 test('click export: CSV and NDJSON streamed with download headers, time window, formula-safe cells', async (t) => {

@@ -26,11 +26,22 @@ curl -sI https://s.example.com/summer      # 404 LINK_NOT_FOUND
 
 A link answers only on its own host, so the same code cannot be reached (or counted) through another domain. A link without `domain` answers on the primary host and on any host that is not in `PUBLIC_HOSTS` (an internal name behind the proxy, `localhost`).
 
+## Which hosts can I use?
+
+`GET /v1/info` (no key needed) lists them, the primary host first:
+
+```bash
+curl -s $SL/v1/info | jq .hosts
+# [ "s.example.com", "go.brand.example", "l.partner.example" ]
+```
+
+The console offers these in the domain picker; the first one is stored as `domain: null`.
+
 ## Statistics and listing per domain
 
 ```bash
 slcurl "$SL/v1/stats?days=30" | jq .byDomain
-# [ { "domain": "go.brand.example", "links": 12, "clicks": 5400 }, { "domain": "s.example.com", "links": 40, "clicks": 3100 } ]
+# [ { "domain": "go.brand.example", "links": 12, "clicks": 5400 }, { "domain": null, "links": 40, "clicks": 3100 } ]
 slcurl "$SL/v1/links?domain=go.brand.example"
 ```
 
@@ -38,5 +49,5 @@ slcurl "$SL/v1/links?domain=go.brand.example"
 
 - `domain` must be the primary host or one of `PUBLIC_HOSTS` (`400 DOMAIN_NOT_ALLOWED`); the primary host is stored as "no domain" (`domain: null`).
 - A destination on any of the service's own hosts is refused as a loop (`INVALID_URL`).
-- Changing a link's `domain` moves it: the old short URL stops working at once. `byDomain` attributes past clicks to the link's current domain.
+- Changing a link's `domain` moves it: the old short URL stops working at once. Each click keeps the host it was served on, so `byDomain` still counts past clicks for the old host and new ones for the new host; such a link appears under both.
 - Removing a host from `PUBLIC_HOSTS` makes its links unreachable until the host is added back or the links are moved.

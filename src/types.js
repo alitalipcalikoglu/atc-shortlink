@@ -97,6 +97,7 @@
  * @property {Device} device
  * @property {number|null} [target_index]  Index of the target that served the click; null = the link's own url.
  * @property {string|null} [country]       ISO country from the `X-Geo-Country` header, when present.
+ * @property {string|null} [domain]        Host the click was served on (the link's domain at click time); null = the PUBLIC_BASE_URL host.
  */
 
 /**

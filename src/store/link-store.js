@@ -19,12 +19,12 @@ export class LinkStore {
       update: db.prepare(`UPDATE links SET url = ?, permanent = ?, enabled = ?, expires_at = ?, max_clicks = ?, tags = ?, note = ?, updated_at = ?, utm_mode = ?, utm_params = ?, targets = ?, domain = ?, password_hash = ?, interstitial = ?, webhook_url = ? WHERE code = ?`),
       // Dedupe: the oldest link for the same normalised url on the same domain that still redirects.
       duplicate: db.prepare(`SELECT ${C} FROM links WHERE url = ? AND domain IS ? AND enabled = 1 AND (expires_at IS NULL OR expires_at > ?) AND (max_clicks IS NULL OR clicks < max_clicks) ORDER BY created_at, code LIMIT 1`),
-      // Clicks per serving domain (null = the PUBLIC_BASE_URL host), raw rows plus rolled-up days, attributed to the link's current domain.
-      byDomain: db.prepare(`SELECT l.domain AS domain, COUNT(DISTINCT l.code) AS links, SUM(t.n) AS n FROM (
-          SELECT code, COUNT(*) AS n FROM clicks WHERE at >= ? AND device <> 'bot' GROUP BY code
+      // Clicks per serving domain (null = the PUBLIC_BASE_URL host), raw rows plus rolled-up days, by the domain stored with each click.
+      byDomain: db.prepare(`SELECT domain, COUNT(DISTINCT code) AS links, SUM(n) AS n FROM (
+          SELECT code, domain, COUNT(*) AS n FROM clicks WHERE at >= ? AND device <> 'bot' GROUP BY code, domain
           UNION ALL
-          SELECT code, SUM(clicks) AS n FROM click_days WHERE day >= ? GROUP BY code
-        ) t JOIN links l ON l.code = t.code GROUP BY l.domain ORDER BY n DESC`),
+          SELECT code, NULLIF(domain, '') AS domain, SUM(clicks) AS n FROM click_days WHERE day >= ? GROUP BY code, domain
+        ) GROUP BY domain ORDER BY n DESC`),
       remove: db.prepare(`DELETE FROM links WHERE code = ?`),
       hit: db.prepare(`UPDATE links SET clicks = clicks + 1, last_click_at = ? WHERE code = ?`),
       // The maxClicks correctness primitive: the increment and the "still allowed" check happen in

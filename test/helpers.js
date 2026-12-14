@@ -2,6 +2,7 @@ import { readServiceVersion } from '@atc-web/atc-service-core/fastify';
 import { Config } from '../src/config.js';
 import { Database } from '../src/db.js';
 import { ClickWebhooks } from '../src/domain/click-webhooks.js';
+import { WebhookQueueStore } from '../src/store/webhook-queue-store.js';
 import { LinkService } from '../src/domain/link-service.js';
 import { Visitor } from '../src/domain/visitor.js';
 import { ShortlinkApi } from '../src/http/shortlink-api.js';
@@ -39,8 +40,8 @@ export function testConfig(overrides) {
  */
 export function testService(overrides, deps = {}) {
   const config = testConfig(overrides);
-  const webhooks = deps.webhooks ?? new ClickWebhooks({ ...config.clickWebhook, allowInsecure: config.allowInsecureUrls });
   const db = new Database(':memory:');
+  const webhooks = deps.webhooks ?? new ClickWebhooks({ ...config.clickWebhook, queue: new WebhookQueueStore(db), allowInsecure: config.allowInsecureUrls });
   const links = new LinkStore(db);
   const clicks = new ClickStore(db);
   const service = new LinkService({

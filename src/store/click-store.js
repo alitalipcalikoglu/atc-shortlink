@@ -19,12 +19,12 @@ export class ClickStore {
     /** @type {NodeJS.Timeout|null} */
     this.timer = null;
     this.stmt = {
-      insert: db.prepare(`INSERT INTO clicks (code, at, visitor, referrer, device, target_index, country) SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM links WHERE code = ?)`),
-      rollupSelect: db.prepare(`SELECT code, (at / 86400000) * 86400000 AS day, SUM(CASE WHEN device <> 'bot' THEN 1 ELSE 0 END) AS clicks, SUM(CASE WHEN device = 'bot' THEN 1 ELSE 0 END) AS bots, COUNT(DISTINCT CASE WHEN device <> 'bot' THEN visitor END) AS visitors FROM clicks WHERE at < ? GROUP BY code, day`),
-      rollupUpsert: db.prepare(`INSERT INTO click_days (code, day, clicks, bots, visitors) VALUES (?, ?, ?, ?, ?) ON CONFLICT (code, day) DO UPDATE SET clicks = clicks + excluded.clicks, bots = bots + excluded.bots, visitors = visitors + excluded.visitors`),
+      insert: db.prepare(`INSERT INTO clicks (code, at, visitor, referrer, device, target_index, country, domain) SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM links WHERE code = ?)`),
+      rollupSelect: db.prepare(`SELECT code, (at / 86400000) * 86400000 AS day, COALESCE(domain, '') AS domain, SUM(CASE WHEN device <> 'bot' THEN 1 ELSE 0 END) AS clicks, SUM(CASE WHEN device = 'bot' THEN 1 ELSE 0 END) AS bots, COUNT(DISTINCT CASE WHEN device <> 'bot' THEN visitor END) AS visitors FROM clicks WHERE at < ? GROUP BY code, day, COALESCE(domain, '')`),
+      rollupUpsert: db.prepare(`INSERT INTO click_days (code, day, domain, clicks, bots, visitors) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (code, day, domain) DO UPDATE SET clicks = clicks + excluded.clicks, bots = bots + excluded.bots, visitors = visitors + excluded.visitors`),
       rollupDelete: db.prepare(`DELETE FROM clicks WHERE at < ?`),
       daysTotals: db.prepare(`SELECT COALESCE(SUM(clicks), 0) AS clicks, COALESCE(SUM(bots), 0) AS bots, COALESCE(SUM(visitors), 0) AS visitors FROM click_days WHERE code = ? AND day >= ?`),
-      daysByDay: db.prepare(`SELECT day, clicks, visitors FROM click_days WHERE code = ? AND day >= ? ORDER BY day`),
+      daysByDay: db.prepare(`SELECT day, SUM(clicks) AS clicks, SUM(visitors) AS visitors FROM click_days WHERE code = ? AND day >= ? GROUP BY day ORDER BY day`),
       daysPurge: db.prepare(`DELETE FROM click_days WHERE day < ?`),
       daysSince: db.prepare(`SELECT COALESCE(SUM(clicks + bots), 0) AS n FROM click_days WHERE day >= ?`),
       totals: db.prepare(`SELECT COUNT(*) AS clicks, COUNT(DISTINCT CASE WHEN device <> 'bot' THEN visitor END) AS visitors, SUM(CASE WHEN device = 'bot' THEN 1 ELSE 0 END) AS bots FROM clicks WHERE code = ? AND at >= ?`),
@@ -55,7 +55,7 @@ export class ClickStore {
     if (this.buffer.length === 0) return 0;
     const rows = this.buffer;
     this.buffer = [];
-    this.db.transaction(() => { for (const c of rows) this.stmt.insert.run(c.code, c.at, c.visitor, c.referrer, c.device, c.target_index ?? null, c.country ?? null, c.code); });
+    this.db.transaction(() => { for (const c of rows) this.stmt.insert.run(c.code, c.at, c.visitor, c.referrer, c.device, c.target_index ?? null, c.country ?? null, c.domain ?? null, c.code); });
     return rows.length;
   }
 
@@ -81,8 +81,8 @@ export class ClickStore {
   rollup(before) {
     this.flush();
     return this.db.transaction(() => {
-      const days = /** @type {{ code: string, day: number, clicks: number, bots: number, visitors: number }[]} */ (this.stmt.rollupSelect.all(before));
-      for (const d of days) this.stmt.rollupUpsert.run(d.code, d.day, d.clicks, d.bots, d.visitors);
+      const days = /** @type {{ code: string, day: number, domain: string, clicks: number, bots: number, visitors: number }[]} */ (this.stmt.rollupSelect.all(before));
+      for (const d of days) this.stmt.rollupUpsert.run(d.code, d.day, d.domain, d.clicks, d.bots, d.visitors);
       return Number(this.stmt.rollupDelete.run(before).changes);
     });
   }

@@ -57,7 +57,7 @@ Errors are JSON: `{ "error": { "code", "message", "details?" } }`.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| GET | `/health`, `/ready`, `/v1/info` | none | Liveness; readiness (database, cached 10 s); service identity (version, API version, capabilities, schema version, service-core version). |
+| GET | `/health`, `/ready`, `/v1/info` | none | Liveness; readiness (database, cached 10 s); service identity (version, API version, capabilities, schema version, service-core version, `hosts`: every host a link may be served on, the `PUBLIC_BASE_URL` host first). |
 | GET | `/:code` | none | Redirect (`302`, or `301` when permanent), or the password form / interstitial page. `404` unknown, `410` gone. |
 | HEAD | `/:code` | none | What `GET` would answer, without counting a click or setting a cookie. |
 | POST | `/:code` | none | Password form submit (`password`, urlencoded); `303` to the destination, `401` wrong; `PASSWORD_RATE_LIMIT_MAX` per address and link per 15 min. |
@@ -65,7 +65,7 @@ Errors are JSON: `{ "error": { "code", "message", "details?" } }`.
 | GET | `/:code/qr` | none | QR of the short URL, `format=svg|png`, `scale=1..20`, `margin=0..8`. Active links only. |
 | GET | `/robots.txt` | none | Disallow all. |
 | POST | `/v1/links` | write | `{ url, slug?, permanent?, expiresAt?, maxClicks?, tags?, note?, utm?, utmParams?, targets?, domain?, password?, interstitial?, webhookUrl?, dedupe? }` → `201 { link }`, or `200 { link, deduplicated: true }`. |
-| POST | `/v1/links/batch` | write | `{ links: [ …same items… ] }` (1–500) → `200 { created, failed, results: [{ index, link } \| { index, error: { code, message } }] }`; each item succeeds or fails on its own. |
+| POST | `/v1/links/batch` | write | `{ links: [ …same items… ] }` (1–500; every field of `POST /v1/links`, one shared schema) → `200 { created, failed, results: [{ index, link } \| { index, error: { code, message } }] }`; each item succeeds or fails on its own. |
 | GET | `/v1/links` | read | Newest first; `q`, `tag`, `status`, `createdBy`, `domain`, `limit` ≤ 200, `cursor`. |
 | GET / PATCH / DELETE | `/v1/links/:code` | read / write / write | Read; edit any subset (`expiresAt`/`maxClicks` accept `null`); delete. |
 | GET | `/v1/links/:code/stats` | read | `days` (default 30): totals, unique visitors, bots, per day, referrers, devices, targets, countries, recent. |
@@ -101,10 +101,10 @@ const { link } = await res.json();
 |---|---|
 | `utm: "passthrough" \| "strip" \| "fixed"`, `utmParams` | `passthrough` (default) copies `utm_*` parameters of the visit onto the destination; `strip` removes `utm_*` from it; `fixed` replaces them with `utmParams` (`utm_source`, `utm_medium`, `utm_campaign`, `utm_term`, `utm_content`, `utm_id`). |
 | `targets: [{ match: { country?, device?, lang? }, url, weight? }]` | Up to 20. A target matches when every listed criterion fits: country from the gateway's `X-Geo-Country` header, device class from the `User-Agent`, primary language of `Accept-Language`. Matching targets share the traffic by `weight` (1-100, default 100); below 100 in total, the rest goes to the link's `url`, which is also the fallback when nothing matches. A weighted draw sets `sl_ab` (random key, `AB_COOKIE_DAYS`) so a visitor keeps their variant. Clicks record `targetIndex`; stats show `byTarget` and `byCountry`. |
-| `domain` | A host from `PUBLIC_HOSTS` (or the `PUBLIC_BASE_URL` host = none). The link answers only on that host; `shortUrl`, `previewUrl` and `qrUrl` use it; `/v1/stats` reports `byDomain`, `/v1/links` filters by `domain`. |
+| `domain` | A host from `PUBLIC_HOSTS` (or the `PUBLIC_BASE_URL` host = none). The link answers only on that host; `shortUrl`, `previewUrl` and `qrUrl` use it; `/v1/stats` reports `byDomain` (each click counts for the host it was served on, so moving a link keeps its history where it was), `/v1/links` filters by `domain`. |
 | `password` | 4-200 characters, stored as an scrypt hash, never returned (`passwordProtected: true`). `GET /:code` answers a script-free form; `POST /:code` checks it and counts the click. `null` removes it. |
 | `interstitial: true` | The visit is counted and a page shows the destination with a continue link, forwarding after `INTERSTITIAL_SECONDS`. |
-| `webhookUrl` | Clicks are POSTed in batches every `CLICK_WEBHOOK_FLUSH_MS`, signed `x-shortlink-signature: t=…,v2=…` (HMAC-SHA256 with `CLICK_WEBHOOK_SECRET` over `"<t>.POST\n<path?query>\n<body>"`). https only, host in `CLICK_WEBHOOK_ALLOWED_HOSTS`, resolved to public addresses before each delivery. Best effort: up to 3 attempts for retryable failures, then dropped and counted. |
+| `webhookUrl` | Clicks are POSTed in batches every `CLICK_WEBHOOK_FLUSH_MS`, signed `x-shortlink-signature: t=…,v2=…` (HMAC-SHA256 with `CLICK_WEBHOOK_SECRET` over `"<t>.POST\n<path?query>\n<body>"`). https only, host in `CLICK_WEBHOOK_ALLOWED_HOSTS`, resolved to public addresses before each delivery. The queue is in SQLite, so a restart delivers what was waiting (at least once; each event carries its `seq`). Retryable failures back off (`CLICK_WEBHOOK_FLUSH_MS × 2^attempt`, at most 5 min) for up to 5 attempts, then the batch is dropped; above 5000 queued events per URL the oldest are dropped. Both are counted. |
 | `dedupe: true` (create only) | An active link with the same normalised `url` on the same `domain` is returned (`200`, `deduplicated: true`) instead of a new code. |
 
 Every target url passes the same checks as `url` (scheme, credentials, own hosts, `BLOCKED_HOSTS`, Safe Browsing).
@@ -129,7 +129,7 @@ Shutdown budget: `AUDIT_DRAIN_MS` (default `5000`; `30s` and the other duration 
 | `ALLOW_INSECURE_URLS` | `false` | Local installs: http `PUBLIC_BASE_URL` and webhook URLs, webhook receivers on private addresses. |
 | `CLICK_WEBHOOK_SECRET` | empty | Enables click webhooks; ≥ 32 characters. |
 | `CLICK_WEBHOOK_ALLOWED_HOSTS` | empty | Required with the secret: hosts webhook URLs may use (exact or subdomain). |
-| `CLICK_WEBHOOK_FLUSH_MS` | `5000` | Batch interval (200-300000). |
+| `CLICK_WEBHOOK_FLUSH_MS` | `5000` | Batch interval (200-300000); also the retry backoff base. |
 | `CLICK_WEBHOOK_TIMEOUT_MS` | `5000` | Per-delivery timeout (500-30000); part of the shutdown budget. |
 
 Behind a reverse proxy set `TRUST_PROXY=true`; deny `/v1/` and `/metrics` on the public domain if the management API should not be reachable from the internet.
@@ -157,12 +157,12 @@ Class-based; dependencies are injected through constructors, `src/application.js
 | `Application` | `src/application.js` | Wiring, startup, graceful shutdown |
 | `Config` | `src/config.js` | Validated environment |
 | `Database` | `src/db.js` | SQLite connection, migrations, transactions |
-| `LinkStore`, `ClickStore` | `src/store/` | Persistence and aggregates |
+| `LinkStore`, `ClickStore`, `WebhookQueueStore` | `src/store/` | Persistence, aggregates, the durable click webhook queue |
 | `LinkService`, `Cursor` | `src/domain/link-service.js` | Create (single and batch), update, list, follow, statistics |
 | `UrlReputation` | `src/domain/url-reputation.js` | Optional Safe Browsing lookup, fail-open or fail-closed |
 | `LinkRouter` | `src/domain/link-router.js` | Targets, weighted sticky A/B choice, UTM modes, `Accept-Language` |
 | `PasswordHasher` | `src/domain/password-hasher.js` | scrypt hashes for protected links |
-| `ClickWebhooks` | `src/domain/click-webhooks.js` | Batched, signed click webhook delivery with SSRF checks |
+| `ClickWebhooks` | `src/domain/click-webhooks.js` | Batched, signed click webhook delivery with backoff, cap and SSRF checks |
 | `Slug`, `Visitor`, `LinkError` | `src/domain/` | Codes and reserved words, visitor hashing and device classes, errors |
 | `QrCode`, `PngEncoder` | `src/qr/qr-code.js` | QR encoder (ISO/IEC 18004, level M, v1–10), grayscale PNG writer |
 | `ShortlinkApi`, `ApiKeyAuth`, `Schemas`, `Views`, `PreviewPage`, `GatePage`, `ClickExport` | `src/http/` | Fastify routes, roles, shapes, preview, password and interstitial HTML, CSV/NDJSON export |
@@ -199,7 +199,7 @@ span-id for this hop; see [OBSERVABILITY.md](../atc-stack/docs/OBSERVABILITY.md)
 never mutates state. `/metrics` numbers are all live database reads, so they don't reset on restart
 or diverge between processes. See [docs/READINESS.md](docs/READINESS.md) for the full contract.
 
-Click webhooks (with `CLICK_WEBHOOK_SECRET`): `shortlink_click_webhook_events_total{result="delivered|failed|dropped"}` and `shortlink_click_webhook_pending`; a rising `failed` or `dropped` means a receiver is down or too slow.
+Click webhooks (with `CLICK_WEBHOOK_SECRET`): `shortlink_click_webhook_events_total{result="delivered|retried|failed|dropped"}` (process counters, reset on restart) and `shortlink_click_webhook_pending` (read from the queue table); a rising `failed` or `dropped` means a receiver is down or too slow, a rising `retried` that a receiver is flapping.
 
 Audit forwarding is observable too: `audit_forward_enabled`, `audit_forward_events_total{result="recorded|sent|dropped|failed"}` and `audit_forward_pending`. A rising `dropped`, or a `pending` that does not drain, means audit events are being lost or delayed; alert on it.
 

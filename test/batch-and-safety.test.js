@@ -89,3 +89,22 @@ test('Idempotency-Key: a retried create replays instead of making a second link'
   assert.equal((await app.inject({ method: 'POST', url: '/v1/links', headers: h, payload: { url: 'https://example.com/b' } })).json().error.code, 'IDEMPOTENCY_MISMATCH');
   await app.close();
 });
+
+test('regression: batch create accepts every field the single create does (utm, targets, domain, password, webhook)', async () => {
+  const { app } = await buildApp({ PUBLIC_HOSTS: 'go.example', CLICK_WEBHOOK_SECRET: 's'.repeat(32), CLICK_WEBHOOK_ALLOWED_HOSTS: 'hooks.example' });
+  const full = {
+    url: 'https://a.example/p', permanent: true, expiresAt: '2099-01-01T00:00:00Z', maxClicks: 10, tags: ['t'], note: 'n',
+    utm: 'fixed', utmParams: { utm_source: 'news' }, targets: [{ url: 'https://m.example/', match: { device: 'mobile' } }],
+    domain: 'go.example', password: 'secret-pass', interstitial: true, webhookUrl: 'https://hooks.example/in',
+  };
+  const single = (await app.inject({ method: 'POST', url: '/v1/links', headers: bearer(RW_KEY), payload: { ...full, slug: 'one-full' } })).json().link;
+  const res = await app.inject({ method: 'POST', url: '/v1/links/batch', headers: bearer(RW_KEY), payload: { links: [{ ...full, slug: 'batch-full' }] } });
+  assert.equal(res.statusCode, 200, res.body);
+  const batched = res.json().results[0].link;
+  const strip = (/** @type {any} */ l) => { const { code, shortUrl, previewUrl, qrUrl, createdAt, updatedAt, ...rest } = l; return rest; };
+  assert.deepEqual(strip(batched), strip(single), 'same stored link either way');
+  assert.deepEqual([batched.domain, batched.passwordProtected, batched.webhookUrl, batched.utm, batched.targets.length], ['go.example', true, 'https://hooks.example/in', 'fixed', 1]);
+  const unknown = await app.inject({ method: 'POST', url: '/v1/links/batch', headers: bearer(RW_KEY), payload: { links: [{ url: 'https://a.example/', bogus: 1 }] } });
+  assert.equal(unknown.statusCode, 400, 'unknown fields are refused the same way');
+  await app.close();
+});

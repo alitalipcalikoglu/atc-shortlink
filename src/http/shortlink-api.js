@@ -98,6 +98,8 @@ export class ShortlinkApi {
       version: this.version,
       capabilities: ['qr-codes', 'click-limits', 'utm', 'targeting', 'custom-domains', 'password-links', 'interstitial', 'click-export', 'dedupe', ...(this.service.webhooks ? ['click-webhooks'] : [])],
       schemaVersion: this.db.schemaVersion,
+      // Every host a link may be served on: the PUBLIC_BASE_URL host first (a link's `domain: null`), then PUBLIC_HOSTS.
+      extra: () => ({ hosts: this.config.allHosts }),
     });
     app.get('/robots.txt', { logLevel: 'warn' }, async (_request, reply) => {
       reply.type('text/plain; charset=utf-8').header('cache-control', 'public, max-age=86400');
@@ -300,6 +302,7 @@ export class ShortlinkApi {
           `shortlink_click_webhook_events_total{result="delivered"} ${this.service.webhooks.delivered}`,
           `shortlink_click_webhook_events_total{result="failed"} ${this.service.webhooks.failed}`,
           `shortlink_click_webhook_events_total{result="dropped"} ${this.service.webhooks.dropped}`,
+          `shortlink_click_webhook_events_total{result="retried"} ${this.service.webhooks.retried}`,
           '# HELP shortlink_click_webhook_pending Click webhook events waiting for delivery.', '# TYPE shortlink_click_webhook_pending gauge', `shortlink_click_webhook_pending ${this.service.webhooks.pending}`,
         ] : []),
         '# HELP shortlink_clicks_total Counted clicks over all links (bots excluded).',

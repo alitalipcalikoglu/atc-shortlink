@@ -327,7 +327,7 @@ export class LinkService {
     const visitor = this.visitor.hash(hit.ip, hit.userAgent);
     const referrer = Visitor.referrerHost(hit.referer, hit.domain ?? this.options.publicHost);
     const country = hit.country ?? null;
-    this.clicks.record({ code: row.code, at: now, visitor, referrer, device, target_index: resolution.targetIndex, country });
+    this.clicks.record({ code: row.code, at: now, visitor, referrer, device, target_index: resolution.targetIndex, country, domain: row.domain });
     if (row.webhook_url && this.webhooks) {
       this.webhooks.enqueue(row.webhook_url, { code: row.code, at: new Date(now).toISOString(), domain: row.domain, device, referrer, country, targetIndex: resolution.targetIndex, visitor });
     }

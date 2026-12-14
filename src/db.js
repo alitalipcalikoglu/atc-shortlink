@@ -60,5 +60,42 @@ export class Database extends CoreDatabase {
     CREATE INDEX links_url ON links (url, domain);
     CREATE INDEX links_domain ON links (domain);
     `,
+    `
+    -- v4: a click keeps the domain it was served on (NULL = the PUBLIC_BASE_URL host), so per-domain
+    -- statistics stay right when a link moves to another domain. Existing rows take the link's current
+    -- domain once. Daily roll-ups are kept per domain too ('' = the PUBLIC_BASE_URL host: part of the
+    -- primary key, so not NULL); the table is rebuilt for the new key.
+    ALTER TABLE clicks ADD COLUMN domain TEXT;
+    UPDATE clicks SET domain = (SELECT domain FROM links WHERE links.code = clicks.code);
+    CREATE TABLE click_days_next (
+      code     TEXT NOT NULL REFERENCES links(code) ON DELETE CASCADE,
+      day      INTEGER NOT NULL,
+      domain   TEXT NOT NULL DEFAULT '',
+      clicks   INTEGER NOT NULL,
+      bots     INTEGER NOT NULL,
+      visitors INTEGER NOT NULL,
+      PRIMARY KEY (code, day, domain)
+    );
+    INSERT INTO click_days_next (code, day, domain, clicks, bots, visitors)
+      SELECT d.code, d.day, COALESCE(l.domain, ''), d.clicks, d.bots, d.visitors FROM click_days d JOIN links l ON l.code = d.code;
+    DROP TABLE click_days;
+    ALTER TABLE click_days_next RENAME TO click_days;
+    CREATE INDEX click_days_day ON click_days (day);
+
+    -- Click webhook queue: events wait here, not in memory, so a restart delivers them. One row per
+    -- event; per-URL retry state (attempts so far, earliest next try) in click_webhook_targets.
+    CREATE TABLE click_webhook_events (
+      seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+      url        TEXT NOT NULL,
+      event      TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX click_webhook_events_url ON click_webhook_events (url, seq);
+    CREATE TABLE click_webhook_targets (
+      url      TEXT PRIMARY KEY,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      next_at  INTEGER NOT NULL DEFAULT 0
+    );
+    `,
   ];
 }

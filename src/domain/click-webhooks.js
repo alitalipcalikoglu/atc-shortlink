@@ -15,10 +15,17 @@ import { LinkError } from './errors.js';
 
 /**
  * Click webhooks: every counted click of a link with a `webhookUrl` is queued and delivered in
- * batches (one signed POST per URL every `CLICK_WEBHOOK_FLUSH_MS`, at most `MAX_BATCH` events per
- * POST). Delivery is best effort: a retryable failure keeps the batch for the next flush (up to
- * `MAX_ATTEMPTS` tries), anything else drops it; a queue past `MAX_QUEUE` events per URL drops the
- * oldest. Both are counted in the metrics, never retried forever.
+ * batches (one signed POST per URL per flush, every `CLICK_WEBHOOK_FLUSH_MS`, at most `MAX_BATCH`
+ * events per POST, oldest first). The queue lives in SQLite (`WebhookQueueStore`), so a restart
+ * delivers what was waiting. Delivery is at least once: a crash after the receiver answered but
+ * before the batch was removed sends it again; each event carries its queue `seq` so a receiver can
+ * drop repeats.
+ *
+ * Retries: a retryable failure (network, timeout, 408/425/429/5xx) keeps the batch and waits
+ * `flushMs × 2^attempts` (at most `MAX_BACKOFF_MS`) before the next try of that URL; after
+ * `MAX_ATTEMPTS` tries, or at once on any other failure, the batch is dropped and counted as `failed`.
+ * Cap: each flush keeps at most `MAX_QUEUE` events per URL and drops the oldest beyond it, counted as
+ * `dropped`. Nothing is retried forever and the table cannot grow without bound.
  *
  * Every POST carries `x-shortlink-signature: t=<unix>,v2=<hex>` over `"<t>.POST\n<path?query>\n<body>"`
  * (HMAC-SHA256 with `CLICK_WEBHOOK_SECRET`). The URL is checked against the SSRF rules twice: when
@@ -29,7 +36,8 @@ export class ClickWebhooks {
   static HEADER = 'x-shortlink-signature';
   static MAX_BATCH = 500;
   static MAX_QUEUE = 5_000;
-  static MAX_ATTEMPTS = 3;
+  static MAX_ATTEMPTS = 5;
+  static MAX_BACKOFF_MS = 300_000;
 
   /**
    * @param {object} o
@@ -37,20 +45,22 @@ export class ClickWebhooks {
    * @param {string[]} o.allowedHosts
    * @param {number} o.flushMs
    * @param {number} o.timeoutMs
+   * @param {import('../store/webhook-queue-store.js').WebhookQueueStore} o.queue  Durable queue.
    * @param {boolean} [o.allowInsecure]  http URLs and private addresses (ALLOW_INSECURE_URLS, local installs).
    * @param {NetGuard} [o.guard]         Injectable for tests.
    * @param {(target: Awaited<ReturnType<NetGuard['resolve']>>, method: string, headers: Record<string, string>, body: string, timeoutMs: number) => Promise<unknown>} [o.send]
    * @param {{ warn: (obj: object, msg: string) => void }} [o.log]
+   * @param {() => number} [o.now]
    */
-  constructor({ secret, allowedHosts, flushMs, timeoutMs, allowInsecure = false, guard, send, log }) {
+  constructor({ secret, allowedHosts, flushMs, timeoutMs, queue, allowInsecure = false, guard, send, log, now }) {
     this.secret = secret;
     this.flushMs = flushMs;
     this.timeoutMs = timeoutMs;
+    this.queue = queue;
     this.guard = guard ?? new NetGuard({ allowHttp: allowInsecure, allowPrivate: allowInsecure, allowedHosts });
     this.send = send ?? ((target, method, headers, body, ms) => HttpCaller.send(target, method, headers, body, ms, 'receiver'));
     this.log = log ?? { warn: () => {} };
-    /** @type {Map<string, { events: ClickEvent[], attempts: number }>} */
-    this.queues = new Map();
+    this.now = now ?? Date.now;
     /** @type {NodeJS.Timeout|null} */
     this.timer = null;
     /** @type {Promise<void>|null} */
@@ -58,6 +68,7 @@ export class ClickWebhooks {
     this.delivered = 0;
     this.failed = 0;
     this.dropped = 0;
+    this.retried = 0;
   }
 
   get enabled() {
@@ -66,9 +77,7 @@ export class ClickWebhooks {
 
   /** Events waiting for delivery, over all URLs. */
   get pending() {
-    let n = 0;
-    for (const q of this.queues.values()) n += q.events.length;
-    return n;
+    return this.queue.pending();
   }
 
   /**
@@ -91,10 +100,7 @@ export class ClickWebhooks {
    */
   enqueue(url, event) {
     if (!this.enabled) return;
-    let q = this.queues.get(url);
-    if (!q) { q = { events: [], attempts: 0 }; this.queues.set(url, q); }
-    q.events.push(event);
-    if (q.events.length > ClickWebhooks.MAX_QUEUE) { q.events.shift(); this.dropped += 1; }
+    this.queue.push(url, event, this.now());
   }
 
   start() {
@@ -103,13 +109,13 @@ export class ClickWebhooks {
     this.timer.unref();
   }
 
-  /** Deliver what is queued; concurrent calls share one run. @returns {Promise<void>} */
+  /** Deliver what is due; concurrent calls share one run. @returns {Promise<void>} */
   flush() {
     if (!this.running) this.running = this.#deliverAll().finally(() => { this.running = null; });
     return this.running;
   }
 
-  /** Stop the timer and make one last delivery attempt (bounded by the request timeout). */
+  /** Stop the timer and make one last delivery round of what is due (bounded by the request timeout); the rest stays queued. */
   async stop() {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
@@ -117,38 +123,46 @@ export class ClickWebhooks {
     await this.flush();
   }
 
+  /** The wait after `attempts` failed tries of one URL. @param {number} attempts */
+  backoffMs(attempts) {
+    return Math.min(this.flushMs * 2 ** attempts, ClickWebhooks.MAX_BACKOFF_MS);
+  }
+
   async #deliverAll() {
-    const urls = [...this.queues.keys()];
-    await Promise.allSettled(urls.map((url) => this.#deliver(url)));
+    const urls = this.queue.urls();
+    for (const url of urls) this.dropped += this.queue.trim(url, ClickWebhooks.MAX_QUEUE);
+    const now = this.now();
+    await Promise.allSettled(urls.filter((url) => this.queue.target(url).nextAt <= now).map((url) => this.#deliver(url)));
+    this.queue.pruneTargets();
   }
 
   /** @param {string} url */
   async #deliver(url) {
-    const q = this.queues.get(url);
-    if (!q || q.events.length === 0) { this.queues.delete(url); return; }
-    const batch = q.events.splice(0, ClickWebhooks.MAX_BATCH);
-    const body = JSON.stringify({ events: batch });
+    const rows = this.queue.head(url, ClickWebhooks.MAX_BATCH);
+    if (rows.length === 0) return;
+    const lastSeq = rows[rows.length - 1].seq;
+    const body = JSON.stringify({ events: rows.map((r) => ({ seq: r.seq, ...r.event })) });
     try {
       const target = await this.guard.resolve(url);
-      const t = Math.floor(Date.now() / 1000);
+      const t = Math.floor(this.now() / 1000);
       const signature = Signer.sign(body, t, [/** @type {string} */ (this.secret)], { method: 'POST', path: `${target.url.pathname}${target.url.search}` });
       await this.send(target, 'POST', { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(body)), 'user-agent': 'atc-shortlink-webhook', [ClickWebhooks.HEADER]: signature }, body, this.timeoutMs);
-      this.delivered += batch.length;
-      q.attempts = 0;
+      this.queue.remove(url, lastSeq);
+      this.queue.clearTarget(url);
+      this.delivered += rows.length;
     } catch (err) {
       const retryable = /** @type {{ retryable?: boolean }} */ (err).retryable === true;
-      q.attempts += 1;
-      if (retryable && q.attempts < ClickWebhooks.MAX_ATTEMPTS) {
-        q.events.unshift(...batch);
-        const over = q.events.length - ClickWebhooks.MAX_QUEUE;
-        if (over > 0) { q.events.splice(0, over); this.dropped += over; }
+      const attempts = this.queue.target(url).attempts + 1;
+      if (retryable && attempts < ClickWebhooks.MAX_ATTEMPTS) {
+        this.queue.setTarget(url, attempts, this.now() + this.backoffMs(attempts));
+        this.retried += rows.length;
       } else {
-        this.failed += batch.length;
-        q.attempts = 0;
+        this.queue.remove(url, lastSeq);
+        this.queue.clearTarget(url);
+        this.failed += rows.length;
       }
-      this.log.warn({ err: err instanceof Error ? err.message : String(err), host: ClickWebhooks.#host(url), events: batch.length, retryable }, 'click webhook delivery failed');
+      this.log.warn({ err: err instanceof Error ? err.message : String(err), host: ClickWebhooks.#host(url), events: rows.length, retryable, attempts }, 'click webhook delivery failed');
     }
-    if (q.events.length === 0) this.queues.delete(url);
   }
 
   /** @param {string} url */

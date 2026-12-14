@@ -11,6 +11,7 @@ import { ShortlinkApi } from './http/shortlink-api.js';
 import { Maintenance } from './maintenance.js';
 import { ClickStore } from './store/click-store.js';
 import { LinkStore } from './store/link-store.js';
+import { WebhookQueueStore } from './store/webhook-queue-store.js';
 
 /**
  * Composition root: wires configuration, storage, domain, HTTP and maintenance, and owns the
@@ -25,7 +26,7 @@ export class Application {
     this.db = new Database(config.dbPath, { backupDir: config.dbBackupDir });
     this.links = new LinkStore(this.db);
     this.clicks = new ClickStore(this.db);
-    this.webhooks = new ClickWebhooks({ ...config.clickWebhook, allowInsecure: config.allowInsecureUrls, log: /** @type {any} */ (console) });
+    this.webhooks = new ClickWebhooks({ ...config.clickWebhook, queue: new WebhookQueueStore(this.db), allowInsecure: config.allowInsecureUrls, log: /** @type {any} */ (console) });
     this.service = new LinkService({
       db: this.db, links: this.links, clicks: this.clicks, visitor: new Visitor(config.hashSecret),
       reputation: config.safeBrowsingApiKey ? new UrlReputation({ apiKey: config.safeBrowsingApiKey, timeoutMs: config.safeBrowsingTimeoutMs, failClosed: config.safeBrowsingFailClosed, log: /** @type {any} */ (console) }) : null,

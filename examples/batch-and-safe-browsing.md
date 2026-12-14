@@ -2,7 +2,7 @@
 
 ## Create many links at once
 
-`POST /v1/links/batch` takes 1-500 items shaped exactly like `POST /v1/links` and needs the `write` role. Items are independent: one bad item never stops the others.
+`POST /v1/links/batch` takes 1-500 items shaped exactly like `POST /v1/links` (one shared schema: `utm`, `utmParams`, `targets`, `domain`, `password`, `interstitial`, `webhookUrl`, `dedupe` and the rest) and needs the `write` role. Items are independent: one bad item never stops the others.
 
 ```bash
 curl -X POST "$SL/v1/links/batch" -H "Authorization: Bearer $KEY" -H 'content-type: application/json' -d '{
