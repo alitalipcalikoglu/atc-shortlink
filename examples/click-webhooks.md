@@ -53,7 +53,7 @@ Verify against the raw body bytes, before parsing JSON.
 ## Delivery rules
 
 - https only (`ALLOW_INSECURE_URLS=true` allows http and private addresses for local installs), no credentials in the URL, host in `CLICK_WEBHOOK_ALLOWED_HOSTS` (exact or subdomain): checked when the link is saved (`400 INVALID_WEBHOOK_URL`).
-- Before every delivery the host is resolved and must have public addresses only; the vetted address is used for the connection, so DNS rebinding cannot redirect it.
+- Before every delivery the host is resolved and must have public addresses only; the vetted address is used for the connection, so DNS rebinding cannot redirect it. The lookup counts against `CLICK_WEBHOOK_TIMEOUT_MS`: a resolver that does not answer in time fails the delivery as a retryable timeout and nothing is sent.
 - The queue lives in the SQLite database (`click_webhook_events`), not in memory: a restart or crash delivers what was waiting. On shutdown one last round is attempted (`CLICK_WEBHOOK_TIMEOUT_MS`, part of the shutdown budget); what it does not deliver stays queued.
 - A retryable failure (timeout, network error, 408/425/429/5xx) keeps the batch and pauses that URL for `CLICK_WEBHOOK_FLUSH_MS × 2^attempt` (at most 5 minutes): with the default 5 s that is 10 s, 20 s, 40 s, 80 s. After 5 attempts the batch is dropped; any other failure drops it at once (`failed`).
 - Drop policy: at each flush a URL keeps at most 5000 queued events; the oldest beyond that are deleted (`dropped`). A receiver that is down for long loses its oldest clicks first, never the newest. Use the [click export](click-export.md) for a complete record.

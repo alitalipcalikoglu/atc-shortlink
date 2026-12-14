@@ -457,3 +457,21 @@ test('LinkService: prepare() is required for passwords; LinkStore.DEFAULTS descr
   await assert.rejects(LinkService.prepare({ password: 'abc' }), (e) => e instanceof LinkError && e.code === 'INVALID_PASSWORD');
   assert.equal(LinkStore.DEFAULTS.utm_mode, 'passthrough');
 });
+
+test('regression: a click webhook DNS lookup that outlives CLICK_WEBHOOK_TIMEOUT_MS fails as a retryable timeout at the deadline and sends nothing', async () => {
+  let sent = 0;
+  /** @type {any[]} */
+  const warnings = [];
+  const lookup = /** @type {any} */ (() => new Promise((r) => setTimeout(() => r([{ address: '93.184.216.34', family: 4 }]), 600)));
+  const webhooks = new ClickWebhooks({ secret: SECRET, allowedHosts: ['hooks.example'], flushMs: 1000, timeoutMs: 150, log: { warn: (o) => warnings.push(o) }, queue: new WebhookQueueStore(new Database(':memory:')), guard: new NetGuard({ allowedHosts: ['hooks.example'], lookup }), send: async () => { sent += 1; } });
+  webhooks.enqueue('https://hooks.example/in', /** @type {any} */ ({ code: 'x' }));
+  const started = performance.now();
+  await webhooks.flush();
+  const took = performance.now() - started;
+  assert.ok(took >= 140 && took < 500, `ended at the 150 ms budget, took ${Math.round(took)} ms`);
+  assert.deepEqual([webhooks.retried, webhooks.pending, webhooks.delivered], [1, 1, 0], 'kept for a retry');
+  assert.equal(warnings[0].retryable, true);
+  assert.match(warnings[0].err, /deadline passed|address lookup used/);
+  await new Promise((r) => setTimeout(r, 650));
+  assert.equal(sent, 0, 'nothing sent after the lookup finally answered');
+});

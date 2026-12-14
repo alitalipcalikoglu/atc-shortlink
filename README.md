@@ -130,7 +130,7 @@ Shutdown budget: `AUDIT_DRAIN_MS` (default `5000`; `30s` and the other duration 
 | `CLICK_WEBHOOK_SECRET` | empty | Enables click webhooks; ≥ 32 characters. |
 | `CLICK_WEBHOOK_ALLOWED_HOSTS` | empty | Required with the secret: hosts webhook URLs may use (exact or subdomain). |
 | `CLICK_WEBHOOK_FLUSH_MS` | `5000` | Batch interval (200-300000); also the retry backoff base. |
-| `CLICK_WEBHOOK_TIMEOUT_MS` | `5000` | Per-delivery timeout (500-30000); part of the shutdown budget. |
+| `CLICK_WEBHOOK_TIMEOUT_MS` | `5000` | Per-delivery timeout, address lookup included (500-30000); part of the shutdown budget. |
 
 Behind a reverse proxy set `TRUST_PROXY=true`; deny `/v1/` and `/metrics` on the public domain if the management API should not be reachable from the internet.
 

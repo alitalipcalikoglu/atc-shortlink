@@ -44,7 +44,7 @@ export class ClickWebhooks {
    * @param {string|null} o.secret       null = webhooks disabled.
    * @param {string[]} o.allowedHosts
    * @param {number} o.flushMs
-   * @param {number} o.timeoutMs
+   * @param {number} o.timeoutMs   Per POST: address lookup, connect and response together.
    * @param {import('../store/webhook-queue-store.js').WebhookQueueStore} o.queue  Durable queue.
    * @param {boolean} [o.allowInsecure]  http URLs and private addresses (ALLOW_INSECURE_URLS, local installs).
    * @param {NetGuard} [o.guard]         Injectable for tests.
@@ -143,10 +143,14 @@ export class ClickWebhooks {
     const lastSeq = rows[rows.length - 1].seq;
     const body = JSON.stringify({ events: rows.map((r) => ({ seq: r.seq, ...r.event })) });
     try {
-      const target = await this.guard.resolve(url);
+      // One budget per POST: the address lookup races it and its time is taken from the request.
+      const started = performance.now();
+      const target = await this.guard.resolve(url, { signal: AbortSignal.timeout(this.timeoutMs) });
+      const left = Math.floor(this.timeoutMs - (performance.now() - started));
+      if (left <= 0) throw new NetGuardError('TIMEOUT', `receiver: the address lookup used the ${this.timeoutMs} ms budget`, { retryable: true, statusCode: 504 });
       const t = Math.floor(this.now() / 1000);
       const signature = Signer.sign(body, t, [/** @type {string} */ (this.secret)], { method: 'POST', path: `${target.url.pathname}${target.url.search}` });
-      await this.send(target, 'POST', { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(body)), 'user-agent': 'atc-shortlink-webhook', [ClickWebhooks.HEADER]: signature }, body, this.timeoutMs);
+      await this.send(target, 'POST', { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(body)), 'user-agent': 'atc-shortlink-webhook', [ClickWebhooks.HEADER]: signature }, body, left);
       this.queue.remove(url, lastSeq);
       this.queue.clearTarget(url);
       this.delivered += rows.length;
