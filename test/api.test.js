@@ -153,6 +153,7 @@ test('API: list with filters and cursor, stats, overview, metrics', async (t) =>
   assert.equal(o.topLinks[0].shortUrl, `${BASE}/l0abc`);
 
   const m = await app.inject({ url: '/metrics', headers: bearer(READ_KEY) });
+  assert.match(m.body, /^audit_forward_refused_status 0$/m);
   assert.match(m.body, /shortlink_links\{state="active"\} 4/);
   assert.match(m.body, /shortlink_clicks_total 2/);
   assert.match(m.body, /shortlink_click_rows 3/);

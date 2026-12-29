@@ -9,8 +9,7 @@ behind API keys.
 
 ## Dependencies
 - `atc-audit` (`AUDIT_URL` + `AUDIT_API_KEY`): optional, both-or-neither. Identical mechanism to
-  `atc-flags` — `src/net/audit-client.js` is byte-identical between the two services (verified with
-  `diff`). When unset, writes still succeed; when set, write events are buffered in memory and
+  `atc-flags` — the shared `AuditClient` of `@atc-web/atc-service-core/audit`. When unset, writes still succeed; when set, write events are buffered in memory and
   flushed on a 2s timer in the background, never on the request path, so an unreachable or slow
   audit service never slows down or fails a shortlink request. Buffered-and-unflushed events are
   lost on an ungraceful restart (no on-disk queue).
@@ -94,8 +93,10 @@ force-exit (`test/shutdown.test.js` checks it).
 ## Retry policy
 Only the audit forwarding path retries, on its own background timer, never in the request path.
 Same numbers as `atc-flags` (byte-identical `AuditClient`): up to `MAX_ATTEMPTS = 6` per batch, backoff
-`min(30_000, 500 * 2 ** attempt)`ms (500ms → 30s), no jitter; a non-429 4xx drops the batch
-permanently (logged), a 429/5xx/network error/timeout keeps it in the buffer for the next `flushMs
+`min(30_000, 500 * 2 ** attempt)`ms (500ms → 30s), no jitter; an event the audit
+service finds invalid (400, 413, 422) is isolated by halving the batch and dropped alone (logged),
+401/403/404/redirects keep every event and pause the timer (5 s doubling to 5 min), a
+408/425/429/5xx/network error/timeout keeps it in the buffer for the next `flushMs
 = 2_000`ms tick after all attempts in the current `#send` call are exhausted.
 
 ## Idempotency
@@ -147,8 +148,12 @@ strings; nothing else in the platform holds a foreign key into this database).
 Apart from the webhook counters and the Safe Browsing counters, every number above is a live database
 read, so restarting the process (or running a second one) does not change what `/metrics` reports.
 
+`audit_forward_enabled`, `audit_forward_events_total{result}`, `audit_forward_pending` and
+`audit_forward_refused_status` cover audit forwarding (process-local, reset on restart):
+alert on a rising `dropped`, a `pending` that does not drain or a non-zero `refused_status`.
+
 ## Logging
-Same as `atc-flags`: Fastify default request logger, `requestIdHeader: 'x-request-id'`, `genReqId:
+Same as `atc-flags`: Fastify default request logger, inbound `X-Request-Id` up to 128 characters, `genReqId:
 randomUUID`, so `reqId` is on every log line per
 [OBSERVABILITY.md](../../atc-stack/docs/OBSERVABILITY.md); `req.headers.authorization` redacted. Not
 emitted: `traceId`, `spanId`, `route`/`op` (raw `req.url` only), `durationMs` (Fastify's own
@@ -157,7 +162,7 @@ emitted: `traceId`, `spanId`, `route`/`op` (raw `req.url` only), `durationMs` (F
 `request.log.error({ err }, 'unhandled error')`.
 
 ## Tracing
-Accepts whatever `X-Request-Id` the caller sends (no trust gate — internal service reached only via
+Accepts whatever `X-Request-Id` of up to 128 characters the caller sends, replacing a longer one (no trust gate — internal service reached only via
 gateway, console or peers) and generates one when absent. Also parses an inbound `traceparent` via
 `@atc-web/atc-service-core`'s `registerRequestContext`, trust-gated on `TRUST_PROXY` (same boundary as
 `X-Forwarded-*`): trusted, the caller's trace-id is continued with a fresh span-id; untrusted or
