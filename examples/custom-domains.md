@@ -7,7 +7,7 @@ PUBLIC_BASE_URL=https://s.example.com
 PUBLIC_HOSTS=go.brand.example,l.partner.example
 ```
 
-Point each host's DNS at the reverse proxy in front of this service and pass the original `Host` header (nginx: `proxy_set_header Host $host;`), or `X-Forwarded-Host` with `TRUST_PROXY_HOPS` above 0. TLS certificates for these hosts live at the proxy.
+Point each host's DNS at the reverse proxy in front of this service and pass the original `Host` header (nginx: `proxy_set_header Host $host;`), or `X-Forwarded-Host` when `TRUSTED_PROXIES` lists that proxy. TLS certificates for these hosts live at the proxy.
 
 ## Scenario: a branded link
 

@@ -117,7 +117,7 @@ Scenario walkthroughs for every feature live in [examples/](examples/README.md).
 
 All settings come from environment variables and are validated at startup. See [.env.example](.env.example). Required: `SHORTLINK_API_KEYS`, `PUBLIC_BASE_URL` (public origin of the short domain), `HASH_SECRET` (≥ 32 chars).
 
-`TRUST_PROXY_HOPS` (default `0`) is the number of reverse proxies in front of this service that append to `X-Forwarded-For`; the client address is the entry the outermost of them added, and the socket's own address when the header has fewer entries. Behind atc-gateway that is `1` plus the gateway's own `TRUST_PROXY_HOPS`. The former `TRUST_PROXY` is refused at startup.
+`TRUSTED_PROXIES` (default empty) lists the reverse proxies whose `X-Forwarded-*` headers count: addresses and CIDR ranges, IPv4 and IPv6, comma separated, no host names. From a listed peer the client is the first address in `X-Forwarded-For`, from the right, that is not listed; the forwarding headers of any other peer are ignored and its socket address counts, so the service may be reachable directly and through a proxy. Behind atc-gateway list the address the gateway connects from (`127.0.0.1,::1` on one host, the container's fixed address in a Compose network), nothing in front of it, and never a range clients connect from. An unusable entry, or a leftover `TRUST_PROXY` or `TRUST_PROXY_HOPS`, stops the start.
 
 Shutdown budget: `AUDIT_DRAIN_MS` (default `5000`; `30s` and the other duration forms are accepted) is how long the audit backlog may keep being delivered after SIGTERM. The force-exit budget is 5 000 + `SAFE_BROWSING_TIMEOUT_MS` + `CLICK_FLUSH_MS` + `CLICK_WEBHOOK_TIMEOUT_MS` + `AUDIT_DRAIN_MS` + 5 000 = 24 000 ms by default; PM2's `kill_timeout` (30 000) must stay above it, see [docs/READINESS.md](docs/READINESS.md).
 
@@ -134,7 +134,7 @@ Shutdown budget: `AUDIT_DRAIN_MS` (default `5000`; `30s` and the other duration 
 | `CLICK_WEBHOOK_FLUSH_MS` | `5000` | Batch interval (200-300000); also the retry backoff base. |
 | `CLICK_WEBHOOK_TIMEOUT_MS` | `5000` | Per-delivery timeout, address lookup included (500-30000); part of the shutdown budget. |
 
-Behind a reverse proxy set `TRUST_PROXY_HOPS` to the number of proxies in front; deny `/v1/` and `/metrics` on the public domain if the management API should not be reachable from the internet.
+Behind a reverse proxy list its address in `TRUSTED_PROXIES`; deny `/v1/` and `/metrics` on the public domain if the management API should not be reachable from the internet.
 
 ## Security notes
 
@@ -142,7 +142,7 @@ Behind a reverse proxy set `TRUST_PROXY_HOPS` to the number of proxies in front;
 - A destination on the service's own host (`PUBLIC_BASE_URL`) is refused as a loop; list any other name the service answers on (an internal hostname, a second domain) in `BLOCKED_HOSTS` to refuse those too.
 - Optional malicious-URL check: with `SAFE_BROWSING_API_KEY` set, every new or changed destination (single, batch, `PATCH`) is looked up in the Google Safe Browsing Lookup API (v4: malware, social engineering, unwanted software) and refused with `400 URL_UNSAFE`. The check is fail-open by default: a timeout (`SAFE_BROWSING_TIMEOUT_MS`, default 3000) or API error accepts the URL and logs it, counted in `shortlink_safe_browsing_failures_total`; with `SAFE_BROWSING_FAIL_CLOSED=true` the write is refused with `503 URL_CHECK_UNAVAILABLE` instead. Target urls are checked too. The destination URLs are sent to Google; leave the key empty if that is not acceptable. Links created earlier are not rechecked.
 - Redirect targets come only from the database; the `Location` header is never built from request input.
-- Password and interstitial pages have no script at all (`default-src 'none'`, `form-action 'self'`, `frame-ancestors 'none'`, `no-store`); passwords are scrypt hashes compared in constant time, never logged and recorded in audit events as `[set]`; password attempts are rate limited per address and link.
+- Password and interstitial pages have no script at all (`default-src 'none'`, `base-uri 'none'`, `frame-ancestors 'none'`, `no-store`); the password page sets no `form-action`, because browsers apply it to the redirect after the form too; passwords are scrypt hashes compared in constant time, never logged and recorded in audit events as `[set]`; password attempts are rate limited per address and link.
 - A link with a `domain` is unreachable through any other host, so a code cannot be borrowed across domains.
 - Click webhooks: https only (unless `ALLOW_INSECURE_URLS`), host allowlist checked when the link is saved, public-address resolution checked and pinned before every delivery (no DNS rebinding), bounded queues.
 - Preview and QR responses carry strict `Content-Security-Policy` (`default-src 'none'`, QR SVG sandboxed); all responses `X-Content-Type-Options: nosniff`; API responses `Cache-Control: no-store`.
@@ -196,7 +196,7 @@ real cross-connection concurrency tests that prove it.
 ## Observability
 
 Requests are logged with `reqId` (accepts or generates `X-Request-Id`) and `traceId`/`spanId` (a
-trusted inbound `traceparent`, gated on `TRUST_PROXY_HOPS`, continues the caller's trace with a fresh
+trusted inbound `traceparent`, gated on `TRUSTED_PROXIES`, continues the caller's trace with a fresh
 span-id for this hop; see [OBSERVABILITY.md](../atc-stack/docs/OBSERVABILITY.md)). `/health` is a static check; `/ready` pings the database, cached for 10s, and
 never mutates state. `/metrics` numbers are all live database reads, so they don't reset on restart
 or diverge between processes. See [docs/READINESS.md](docs/READINESS.md) for the full contract.

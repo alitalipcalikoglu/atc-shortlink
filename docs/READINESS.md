@@ -164,7 +164,7 @@ emitted: `traceId`, `spanId`, `route`/`op` (raw `req.url` only), `durationMs` (F
 ## Tracing
 Accepts whatever `X-Request-Id` of up to 128 characters the caller sends, replacing a longer one (no trust gate — internal service reached only via
 gateway, console or peers) and generates one when absent. Also parses an inbound `traceparent` via
-`@atc-web/atc-service-core`'s `registerRequestContext`, trust-gated on `TRUST_PROXY_HOPS` (same boundary as
+`@atc-web/atc-service-core`'s `registerRequestContext`, trust-gated on `TRUSTED_PROXIES` (same boundary as
 `X-Forwarded-*`): trusted, the caller's trace-id is continued with a fresh span-id; untrusted or
 malformed, a fresh trace is started. Both `traceId`/`spanId` are logged on every request line. No
 outbound HTTP calls happen in the request path (the audit call is async and off-path and does not

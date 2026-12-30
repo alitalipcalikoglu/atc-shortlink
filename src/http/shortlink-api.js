@@ -67,11 +67,11 @@ export class ShortlinkApi {
     const { config } = this;
     const app = Fastify({
       ...(config.tls ? { https: { cert: readFileSync(config.tls.certPath), key: readFileSync(config.tls.keyPath), minVersion: 'TLSv1.2' } } : {}),
-      ...requestOptions({ trustProxyHops: config.trustProxyHops, logger: this.logger, logLevel: config.logLevel }),
+      ...requestOptions({ trustedProxies: config.trustedProxies, logger: this.logger, logLevel: config.logLevel }),
       bodyLimit: config.bodyLimit,
       ajv: { customOptions: { removeAdditional: false, coerceTypes: false } },
     });
-    registerRequestContext(app, { trustProxyHops: config.trustProxyHops });
+    registerRequestContext(app, { trustedProxies: config.trustedProxies });
     app.decorateRequest('apiKeyId', '');
     app.decorateRequest('apiKeyRole', 'read');
     app.setErrorHandler(createErrorHandler(LinkError, {
@@ -353,8 +353,8 @@ export class ShortlinkApi {
       done(null, Object.fromEntries(new URLSearchParams(/** @type {string} */ (body))));
     });
 
-    const gate = (/** @type {FastifyReply} */ reply, /** @type {number} */ status, /** @type {string} */ html) => reply.code(status)
-      .header('content-security-policy', GatePage.CSP).header('referrer-policy', 'no-referrer').header('x-frame-options', 'DENY').header('cache-control', 'no-store')
+    const gate = (/** @type {FastifyReply} */ reply, /** @type {number} */ status, /** @type {string} */ html, csp = GatePage.PASSWORD_CSP) => reply.code(status)
+      .header('content-security-policy', csp).header('referrer-policy', 'no-referrer').header('x-frame-options', 'DENY').header('cache-control', 'no-store')
       .type('text/html; charset=utf-8').send(html);
 
     /** Count the visit and answer it: a redirect, or the interstitial page. */
@@ -363,7 +363,7 @@ export class ShortlinkApi {
       if (r.split && hit.abKey && !this.#abCookieOf(request) && Visitor.device(hit.userAgent ?? '') !== 'bot') reply.header('set-cookie', this.#abCookie(hit.abKey));
       if (r.interstitial) {
         const row = this.links.byCode(code);
-        return gate(reply, 200, GatePage.interstitial({ shortUrl: `${this.views.baseOf(row?.domain ?? null)}/${code}`, url: r.url, seconds: this.config.interstitialSeconds }));
+        return gate(reply, 200, GatePage.interstitial({ shortUrl: `${this.views.baseOf(row?.domain ?? null)}/${code}`, url: r.url, seconds: this.config.interstitialSeconds }), GatePage.CSP);
       }
       reply.header('referrer-policy', 'no-referrer-when-downgrade');
       // A redirect after the password form is per visitor: never cached, always 303 (the form was a POST).

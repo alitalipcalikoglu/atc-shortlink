@@ -6,8 +6,15 @@ import { PreviewPage } from './preview-page.js';
  * back to the same path and the interstitial forwards with `<meta http-equiv="refresh">`.
  */
 export class GatePage {
-  /** Same as the preview, plus a form that may only post back to this origin. */
-  static CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+  /** The interstitial: styles only. */
+  static CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+  /**
+   * The password form. No `form-action`: browsers apply it to the redirect that answers the form as
+   * well, so `'self'` keeps the visitor from the destination, and naming the destination would give
+   * the secret away. The form has a fixed empty action, `base-uri 'none'` and no script.
+   */
+  static PASSWORD_CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'";
 
   static STYLE = `<style>
   body{margin:0;font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#0f172a;color:#e2e8f0;display:grid;place-items:center;min-height:100vh;padding:16px;box-sizing:border-box}

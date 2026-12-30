@@ -249,7 +249,8 @@ test('API: password links answer a script-free form, verify on POST with a rate 
 
   let r = await app.inject({ url: '/locked', headers: DESKTOP });
   assert.equal(r.statusCode, 200);
-  assert.match(String(r.headers['content-security-policy']), /default-src 'none'.*form-action 'self'/);
+  // `form-action` also governs the redirect after the form: any value stops the visitor in Chrome or names the destination.
+  assert.equal(r.headers['content-security-policy'], "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'");
   assert.equal(r.headers['cache-control'], 'no-store');
   assert.match(r.body, /<form method="post"/);
   assert.doesNotMatch(r.body, /<script|secret\.example/i, 'no script, no destination');
@@ -261,6 +262,7 @@ test('API: password links answer a script-free form, verify on POST with a rate 
   r = await post('password=wrong');
   assert.equal(r.statusCode, 401);
   assert.match(r.body, /Wrong password/);
+  assert.doesNotMatch(String(r.headers['content-security-policy']), /form-action/, 'the second attempt too');
   r = await post('password=hunter22');
   assert.deepEqual([r.statusCode, r.headers.location, r.headers['cache-control']], [303, 'https://secret.example/doc', 'no-store']);
   assert.equal(json(await app.inject({ url: '/v1/links/locked', headers: bearer(READ_KEY) })).link.clicks, 1, 'only the successful POST counted');
@@ -284,7 +286,7 @@ test('API: interstitial page shows the destination, counts the click, forwards a
   assert.match(r.body, /<meta http-equiv="refresh" content="3;url=https:\/\/far\.example\/a\?b=%22c%22">/);
   assert.match(r.body, /Continue to far\.example/);
   assert.doesNotMatch(r.body, /<script/i);
-  assert.match(String(r.headers['content-security-policy']), /default-src 'none'/);
+  assert.match(String(r.headers['content-security-policy']), /default-src 'none'.*form-action 'none'/);
   assert.equal(json(await app.inject({ url: '/v1/links/inter', headers: bearer(READ_KEY) })).link.clicks, 1);
   const head = await app.inject({ method: 'HEAD', url: '/inter', headers: DESKTOP });
   assert.equal(head.statusCode, 200);

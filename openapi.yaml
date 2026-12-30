@@ -739,7 +739,7 @@ paths:
         - **Domain**: a link with `domain` answers only on that host; a host outside
           `PUBLIC_HOSTS` counts as the `PUBLIC_BASE_URL` host. Any other combination is `404`.
         - **Password**: `200 text/html` with a script-free form (CSP `default-src 'none'`,
-          `form-action 'self'`); nothing is counted until `POST /{code}` succeeds. The preview
+          no `form-action`, which would block the redirect after it); nothing is counted until `POST /{code}` succeeds. The preview
           of a protected link is the same form, never the destination.
         - **Interstitial**: the visit is counted and `200 text/html` shows the destination with
           a continue link, forwarding after `INTERSTITIAL_SECONDS` (`<meta http-equiv="refresh">`,

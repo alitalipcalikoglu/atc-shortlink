@@ -42,7 +42,7 @@ server {
 }
 ```
 
-Set `TRUST_PROXY_HOPS` to the number of proxies in front. Alternatively route through the gateway and give the gateway a `write` key; keep redirects on the short domain for speed.
+List the proxy's address in `TRUSTED_PROXIES`. Alternatively route through the gateway and give the gateway a `write` key; keep redirects on the short domain for speed.
 
 ## Process manager
 

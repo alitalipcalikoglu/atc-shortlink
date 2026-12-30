@@ -13,11 +13,11 @@ A visitor opening `$SL/q3` gets a small HTML form instead of a redirect:
 ```
 HTTP/1.1 200 OK
 content-type: text/html; charset=utf-8
-content-security-policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'
+content-security-policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'
 cache-control: no-store
 ```
 
-The page has no script; the form posts back to the same URL:
+The page has no script; the form posts back to the same URL. A proxy in front must not add `form-action 'self'`: Chrome applies it to the redirect as well and would not open the destination.
 
 ```bash
 curl -si -X POST $SL/q3 -d 'password=board-2026'
