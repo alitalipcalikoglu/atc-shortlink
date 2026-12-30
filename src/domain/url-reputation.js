@@ -1,3 +1,4 @@
+import { ResponseBody } from '@atc-web/atc-service-core/http';
 import { LinkError } from './errors.js';
 
 /**
@@ -51,8 +52,11 @@ export class UrlReputation {
         }),
         signal: AbortSignal.timeout(this.timeoutMs),
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const body = /** @type {{ matches?: { threat?: { url?: string }, threatType?: string }[] }} */ (await res.json());
+      if (!res.ok) {
+        await ResponseBody.discard(res);
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const body = /** @type {{ matches?: { threat?: { url?: string }, threatType?: string }[] }} */ (await ResponseBody.json(res));
       for (const m of body.matches ?? []) if (m.threat?.url) out.set(m.threat.url, m.threatType ?? 'THREAT');
       this.flagged += out.size;
     } catch (err) {

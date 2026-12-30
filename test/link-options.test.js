@@ -42,7 +42,7 @@ function fakeWebhooks(o = {}) {
   const webhooks = new ClickWebhooks({
     secret: SECRET, allowedHosts: ['hooks.example'], flushMs: 60_000, timeoutMs: 1000, log: quiet, queue: new WebhookQueueStore(db), now: () => clock.t,
     guard: new NetGuard({ allowedHosts: ['hooks.example'], lookup: /** @type {any} */ (async () => [{ address: '93.184.216.34', family: 4 }]) }),
-    send: async (target, _method, headers, body) => {
+    transport: async (target, _method, headers, body) => {
       if (o.fail) throw Object.assign(new Error('receiver responded 503'), { retryable: o.fail === 'retryable' });
       sent.push({ url: target.url.href, headers, body });
       return { httpStatus: 200, response: '' };
@@ -348,7 +348,7 @@ test('click webhooks: validated on save, batched, signed with v2 over method, pa
   await fatal.stop();
   assert.deepEqual([fatal.pending, fatal.failed], [0, 1], 'a non-retryable failure drops at once; stop() makes the last attempt');
 
-  const privateGuard = new ClickWebhooks({ secret: SECRET, allowedHosts: ['hooks.example'], flushMs: 1000, timeoutMs: 1000, log: quiet, queue: new WebhookQueueStore(new Database(':memory:')), guard: new NetGuard({ allowedHosts: ['hooks.example'], lookup: /** @type {any} */ (async () => [{ address: '10.0.0.5', family: 4 }]) }), send: async () => { throw new Error('must not be called'); } });
+  const privateGuard = new ClickWebhooks({ secret: SECRET, allowedHosts: ['hooks.example'], flushMs: 1000, timeoutMs: 1000, log: quiet, queue: new WebhookQueueStore(new Database(':memory:')), guard: new NetGuard({ allowedHosts: ['hooks.example'], lookup: /** @type {any} */ (async () => [{ address: '10.0.0.5', family: 4 }]) }), transport: async () => { throw new Error('must not be called'); } });
   privateGuard.enqueue('https://hooks.example/in', /** @type {any} */ ({ code: 'x' }));
   await privateGuard.flush();
   assert.equal(privateGuard.failed, 1, 'a host resolving to a private address is never contacted');
@@ -465,7 +465,7 @@ test('regression: a click webhook DNS lookup that outlives CLICK_WEBHOOK_TIMEOUT
   /** @type {any[]} */
   const warnings = [];
   const lookup = /** @type {any} */ (() => new Promise((r) => setTimeout(() => r([{ address: '93.184.216.34', family: 4 }]), 600)));
-  const webhooks = new ClickWebhooks({ secret: SECRET, allowedHosts: ['hooks.example'], flushMs: 1000, timeoutMs: 150, log: { warn: (o) => warnings.push(o) }, queue: new WebhookQueueStore(new Database(':memory:')), guard: new NetGuard({ allowedHosts: ['hooks.example'], lookup }), send: async () => { sent += 1; } });
+  const webhooks = new ClickWebhooks({ secret: SECRET, allowedHosts: ['hooks.example'], flushMs: 1000, timeoutMs: 150, log: { warn: (o) => warnings.push(o) }, queue: new WebhookQueueStore(new Database(':memory:')), guard: new NetGuard({ allowedHosts: ['hooks.example'], lookup }), transport: async () => { sent += 1; } });
   webhooks.enqueue('https://hooks.example/in', /** @type {any} */ ({ code: 'x' }));
   const started = performance.now();
   await webhooks.flush();
@@ -473,7 +473,7 @@ test('regression: a click webhook DNS lookup that outlives CLICK_WEBHOOK_TIMEOUT
   assert.ok(took >= 140 && took < 500, `ended at the 150 ms budget, took ${Math.round(took)} ms`);
   assert.deepEqual([webhooks.retried, webhooks.pending, webhooks.delivered], [1, 1, 0], 'kept for a retry');
   assert.equal(warnings[0].retryable, true);
-  assert.match(warnings[0].err, /deadline passed|address lookup used/);
+  assert.match(warnings[0].err, /^receiver timed out after 150ms resolving the address$/);
   await new Promise((r) => setTimeout(r, 650));
   assert.equal(sent, 0, 'nothing sent after the lookup finally answered');
 });

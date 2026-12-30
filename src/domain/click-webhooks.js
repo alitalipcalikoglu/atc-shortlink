@@ -1,4 +1,4 @@
-import { HttpCaller, NetGuard, NetGuardError, Signer } from '@atc-web/atc-service-core/http';
+import { NetGuard, NetGuardError, OutboundCall, Signer } from '@atc-web/atc-service-core/http';
 import { LinkError } from './errors.js';
 
 /**
@@ -48,17 +48,17 @@ export class ClickWebhooks {
    * @param {import('../store/webhook-queue-store.js').WebhookQueueStore} o.queue  Durable queue.
    * @param {boolean} [o.allowInsecure]  http URLs and private addresses (ALLOW_INSECURE_URLS, local installs).
    * @param {NetGuard} [o.guard]         Injectable for tests.
-   * @param {(target: Awaited<ReturnType<NetGuard['resolve']>>, method: string, headers: Record<string, string>, body: string, timeoutMs: number) => Promise<unknown>} [o.send]
+   * @param {import('@atc-web/atc-service-core/http').Transport} [o.transport]  Injectable for tests.
    * @param {{ warn: (obj: object, msg: string) => void }} [o.log]
    * @param {() => number} [o.now]
    */
-  constructor({ secret, allowedHosts, flushMs, timeoutMs, queue, allowInsecure = false, guard, send, log, now }) {
+  constructor({ secret, allowedHosts, flushMs, timeoutMs, queue, allowInsecure = false, guard, transport, log, now }) {
     this.secret = secret;
     this.flushMs = flushMs;
     this.timeoutMs = timeoutMs;
     this.queue = queue;
     this.guard = guard ?? new NetGuard({ allowHttp: allowInsecure, allowPrivate: allowInsecure, allowedHosts });
-    this.send = send ?? ((target, method, headers, body, ms) => HttpCaller.send(target, method, headers, body, ms, 'receiver'));
+    this.transport = transport;
     this.log = log ?? { warn: () => {} };
     this.now = now ?? Date.now;
     /** @type {NodeJS.Timeout|null} */
@@ -143,14 +143,16 @@ export class ClickWebhooks {
     const lastSeq = rows[rows.length - 1].seq;
     const body = JSON.stringify({ events: rows.map((r) => ({ seq: r.seq, ...r.event })) });
     try {
-      // One budget per POST: the address lookup races it and its time is taken from the request.
-      const started = performance.now();
-      const target = await this.guard.resolve(url, { signal: AbortSignal.timeout(this.timeoutMs) });
-      const left = Math.floor(this.timeoutMs - (performance.now() - started));
-      if (left <= 0) throw new NetGuardError('TIMEOUT', `receiver: the address lookup used the ${this.timeoutMs} ms budget`, { retryable: true, statusCode: 504 });
-      const t = Math.floor(this.now() / 1000);
-      const signature = Signer.sign(body, t, [/** @type {string} */ (this.secret)], { method: 'POST', path: `${target.url.pathname}${target.url.search}` });
-      await this.send(target, 'POST', { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(body)), 'user-agent': 'atc-shortlink-webhook', [ClickWebhooks.HEADER]: signature }, body, left);
+      await new OutboundCall({ timeoutMs: this.timeoutMs, label: 'receiver' }).send(this.guard, url, {
+        body,
+        transport: this.transport,
+        headers: (target) => ({
+          'content-type': 'application/json',
+          'content-length': String(Buffer.byteLength(body)),
+          'user-agent': 'atc-shortlink-webhook',
+          [ClickWebhooks.HEADER]: Signer.sign(body, Math.floor(this.now() / 1000), [/** @type {string} */ (this.secret)], { method: 'POST', path: `${target.url.pathname}${target.url.search}` }),
+        }),
+      });
       this.queue.remove(url, lastSeq);
       this.queue.clearTarget(url);
       this.delivered += rows.length;
