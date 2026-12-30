@@ -47,7 +47,7 @@ Every new destination (`POST /v1/links`, each item of a batch) and every changed
 { "error": { "code": "URL_UNSAFE", "message": "url is listed by Safe Browsing (SOCIAL_ENGINEERING)", "details": { "threat": "SOCIAL_ENGINEERING" } } }
 ```
 
-In a batch the same code appears in that item's `error`; a batch costs one lookup.
+In a batch the same code appears in that item's `error`; a batch costs one lookup per 500 distinct urls, target urls included. The lookups run side by side within one `SAFE_BROWSING_TIMEOUT_MS`; when one fails, only its urls are accepted unchecked (or, with `SAFE_BROWSING_FAIL_CLOSED=true`, the whole batch is refused).
 
 ## Pitfalls
 

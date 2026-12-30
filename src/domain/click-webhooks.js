@@ -105,7 +105,10 @@ export class ClickWebhooks {
 
   start() {
     if (!this.enabled || this.timer) return;
-    this.timer = setInterval(() => { void this.flush(); }, this.flushMs);
+    this.timer = setInterval(() => {
+      // A database error here (locked, disk full) is one missed round: the queue is on disk and the next one delivers it.
+      this.flush().catch((err) => this.log.warn({ err: err instanceof Error ? err.message : String(err) }, 'click webhook round failed; tried again at the next one'));
+    }, this.flushMs);
     this.timer.unref();
   }
 

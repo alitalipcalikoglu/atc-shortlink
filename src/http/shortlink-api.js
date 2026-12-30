@@ -313,6 +313,9 @@ export class ShortlinkApi {
         '# HELP shortlink_click_rows Rows in the click log.',
         '# TYPE shortlink_click_rows gauge',
         `shortlink_click_rows ${this.clicks.count()}`,
+        '# HELP shortlink_click_rows_dropped_total Click log rows given up because the database refused them for too long (the click counters are not affected).',
+        '# TYPE shortlink_click_rows_dropped_total counter',
+        `shortlink_click_rows_dropped_total ${this.clicks.dropped}`,
         ...AuditMetrics.lines(this.audit),
         '# HELP shortlink_process_uptime_seconds Process uptime.',
         '# TYPE shortlink_process_uptime_seconds gauge',
@@ -380,8 +383,11 @@ export class ShortlinkApi {
       if (preview) {
         const row = this.links.byCode(code);
         if (!row || (row.domain ?? null) !== hit.domain) throw new LinkError('LINK_NOT_FOUND', 'link not found');
-        // A protected link's destination is the secret: its preview is the password form.
-        if (row.password_hash !== null) return gate(reply, 200, GatePage.password({ shortUrl: `${this.views.baseOf(row.domain)}/${code}` }));
+        // A protected link's destination is the secret: its preview is the password form, which posts to the link (`/code`, query kept).
+        if (row.password_hash !== null) {
+          const q = request.url.indexOf('?');
+          return gate(reply, 200, GatePage.password({ shortUrl: `${this.views.baseOf(row.domain)}/${code}`, action: `${code}${q === -1 ? '' : request.url.slice(q)}` }));
+        }
         const v = this.views.link(row);
         reply.header('content-security-policy', PreviewPage.CSP).header('referrer-policy', 'no-referrer').header('x-frame-options', 'DENY');
         return reply.type('text/html; charset=utf-8').send(PreviewPage.render(v));

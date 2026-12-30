@@ -5,17 +5,26 @@
  * Click log and its aggregates. The per-link counter is the exact, synchronous number (it enforces
  * `maxClicks`); this log is detail, so rows are buffered in memory and written in one transaction per
  * flush (a timer, a full buffer, and before every read), which keeps a redirect to one tiny write. A
- * crash loses at most the unflushed rows, never a count. Rows older than the raw window are rolled up
+ * failed flush (a locked database, a full disk) keeps its rows for the next one, at most MAX_PENDING of
+ * them. A crash loses at most the unflushed rows, never a count. Rows older than the raw window are rolled up
  * into one row per link and day (`click_days`) and deleted.
  */
 export class ClickStore {
   static MAX_BUFFER = 500;
+  /** Rows kept while flushes fail; beyond it the oldest are dropped and counted in `dropped`. */
+  static MAX_PENDING = 20_000;
 
   /** @param {Database} db */
   constructor(db) {
     this.db = db;
     /** @type {Omit<ClickRow, 'id'>[]} */
     this.buffer = [];
+    /** Rows given up since start (see MAX_PENDING). */
+    this.dropped = 0;
+    /** Rows queued since the last flush was tried. */
+    this.unflushed = 0;
+    /** @type {{ warn: (obj: object, msg: string) => void }} */
+    this.log = { warn: () => {} };
     /** @type {NodeJS.Timeout|null} */
     this.timer = null;
     this.stmt = {
@@ -33,8 +42,9 @@ export class ClickStore {
       byDevice: db.prepare(`SELECT device, COUNT(*) AS n FROM clicks WHERE code = ? AND at >= ? GROUP BY device`),
       byTarget: db.prepare(`SELECT target_index, COUNT(*) AS n FROM clicks WHERE code = ? AND at >= ? AND device <> 'bot' GROUP BY target_index ORDER BY target_index`),
       byCountry: db.prepare(`SELECT country, COUNT(*) AS n FROM clicks WHERE code = ? AND at >= ? AND device <> 'bot' AND country IS NOT NULL GROUP BY country ORDER BY n DESC LIMIT 20`),
-      exportPage: db.prepare(`SELECT id, code, at, visitor, referrer, device, target_index, country FROM clicks WHERE code = ? AND at >= ? AND at < ? AND id > ? ORDER BY id LIMIT ?`),
-      recent: db.prepare(`SELECT id, code, at, visitor, referrer, device, target_index, country FROM clicks WHERE code = ? ORDER BY id DESC LIMIT ?`),
+      // Ordered by time, then id: what the clicks_code_at index holds, so neither sorts the link's rows.
+      exportPage: db.prepare(`SELECT id, code, at, visitor, referrer, device, target_index, country FROM clicks WHERE code = ? AND at < ? AND (at, id) > (?, ?) ORDER BY at, id LIMIT ?`),
+      recent: db.prepare(`SELECT id, code, at, visitor, referrer, device, target_index, country FROM clicks WHERE code = ? ORDER BY at DESC, id DESC LIMIT ?`),
       since: db.prepare(`SELECT COUNT(*) AS n FROM clicks WHERE at >= ?`),
       purge: db.prepare(`DELETE FROM clicks WHERE at < ?`),
       total: db.prepare(`SELECT COUNT(*) AS n FROM clicks`),
@@ -42,27 +52,41 @@ export class ClickStore {
   }
 
   /**
-   * Queue one click row; written by the next {@link flush}.
+   * Queue one click row; written by the next {@link flush}. Never throws: the visit is counted already.
+   * While flushes fail, only every MAX_BUFFER-th row tries again, so a locked database does not hold up each redirect.
    * @param {Omit<ClickRow, 'id'>} c
    */
   record(c) {
+    if (this.buffer.length >= ClickStore.MAX_PENDING) { this.buffer.shift(); this.dropped += 1; }
     this.buffer.push(c);
-    if (this.buffer.length >= ClickStore.MAX_BUFFER) this.flush();
+    this.unflushed += 1;
+    if (this.unflushed >= ClickStore.MAX_BUFFER) this.#tryFlush();
   }
 
-  /** Write every buffered row in one transaction (rows of links deleted meanwhile are dropped). @returns {number} rows written */
+  /** Flush where nobody can handle an error: it is logged and the rows wait for the next flush. */
+  #tryFlush() {
+    this.unflushed = 0;
+    try {
+      this.flush();
+    } catch (err) {
+      this.log.warn({ err: err instanceof Error ? err.message : String(err), waiting: this.buffer.length, dropped: this.dropped }, 'writing click rows failed; they are kept for the next flush');
+    }
+  }
+
+  /** Write every buffered row in one transaction (rows of links deleted meanwhile are dropped); on an error they stay buffered. @returns {number} rows written */
   flush() {
     if (this.buffer.length === 0) return 0;
     const rows = this.buffer;
-    this.buffer = [];
     this.db.transaction(() => { for (const c of rows) this.stmt.insert.run(c.code, c.at, c.visitor, c.referrer, c.device, c.target_index ?? null, c.country ?? null, c.domain ?? null, c.code); });
+    this.buffer = [];
+    this.unflushed = 0;
     return rows.length;
   }
 
   /** @param {number} flushMs */
   start(flushMs) {
     if (this.timer) return;
-    this.timer = setInterval(() => { try { this.flush(); } catch { /* retried at the next flush */ } }, flushMs);
+    this.timer = setInterval(() => this.#tryFlush(), flushMs);
     this.timer.unref();
   }
 
@@ -122,13 +146,15 @@ export class ClickStore {
    */
   *exportPages(code, from, to, pageSize = 1_000) {
     this.flush();
-    let after = 0;
+    /** Ids start at 1, so (from, 0) is before every click of the window. */
+    let [at, id] = [from, 0];
     for (;;) {
-      const rows = /** @type {ClickRow[]} */ (this.stmt.exportPage.all(code, from, to, after, pageSize));
+      const rows = /** @type {ClickRow[]} */ (this.stmt.exportPage.all(code, to, at, id, pageSize));
       if (rows.length === 0) return;
       yield rows;
       if (rows.length < pageSize) return;
-      after = Number(rows[rows.length - 1].id);
+      const last = rows[rows.length - 1];
+      [at, id] = [Number(last.at), Number(last.id)];
     }
   }
 

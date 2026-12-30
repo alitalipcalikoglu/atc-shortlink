@@ -60,6 +60,7 @@ export class Application {
     const app = await api.build();
     this.app = app;
     if (this.service.reputation) this.service.reputation.log = app.log.child({ component: 'safe-browsing' });
+    this.clicks.log = app.log.child({ component: 'click-log' });
     this.webhooks.log = app.log.child({ component: 'click-webhooks' });
     this.maintenance = new Maintenance({ clicks: this.clicks, log: app.log.child({ component: 'maintenance' }), options: { clickRetentionDays: config.clickRetentionDays, clickRawDays: config.clickRawDays } });
     this.clicks.start(config.clickFlushMs);

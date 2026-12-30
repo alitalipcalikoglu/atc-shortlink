@@ -33,7 +33,10 @@ Schema (2 migrations: v1 the tables below, v2 the `click_days` daily roll-up):
   `links_expires(expires_at)`.
 - `clicks` — append-only click log: `id` (autoincrement PK), `code` (FK to `links.code`, `ON DELETE
   CASCADE`), `at`, `visitor` (HMAC, never the raw address), `referrer` (host only), `device`;
-  indexes `clicks_code_at(code, at)` and `clicks_at(at)`.
+  indexes `clicks_code_at(code, at)` and `clicks_at(at)`. Rows are buffered in memory and written per
+  flush (`CLICK_FLUSH_MS`, or 500 rows). A failed flush is logged and keeps its rows for the next one, up
+  to 20 000; beyond that the oldest are dropped (`shortlink_click_rows_dropped_total`). The counters on the
+  links are written with each click and are not affected.
 
 Migration mechanism: identical pattern to `atc-flags` — `Database.MIGRATIONS` is an ordered array of
 SQL blocks gated by `PRAGMA user_version`, each applied in its own transaction. Fresh install: file
@@ -139,13 +142,15 @@ strings; nothing else in the platform holds a foreign key into this database).
 - `shortlink_clicks_last_hour` — durable, `COUNT(*)` on `clicks` for the last hour (bots included in
   this one, unlike `clicks_total`).
 - `shortlink_click_rows` — durable, total row count in the `clicks` table.
+- `shortlink_click_rows_dropped_total` — process-local: click log rows given up because flushes kept
+  failing. Alert on any rise: the database is locked or the disk is full.
 - `shortlink_process_uptime_seconds` — process-local (`process.uptime()`), resets on restart.
 - `shortlink_click_webhook_events_total{result="delivered"|"failed"|"dropped"}` and
   `shortlink_click_webhook_pending` — only with `CLICK_WEBHOOK_SECRET`; process-local, reset on restart
-  (the webhook queue lives in memory; what is pending at a crash is lost, a graceful stop makes one last
+  (`pending` is read from the queue table: events survive a restart, and a graceful stop makes one last
   delivery attempt).
 
-Apart from the webhook counters and the Safe Browsing counters, every number above is a live database
+Apart from the webhook, Safe Browsing and dropped-row counters, every number above is a live database
 read, so restarting the process (or running a second one) does not change what `/metrics` reports.
 
 `audit_forward_enabled`, `audit_forward_events_total{result}`, `audit_forward_pending` and

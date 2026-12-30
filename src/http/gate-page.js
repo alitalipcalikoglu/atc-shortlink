@@ -12,7 +12,7 @@ export class GatePage {
   /**
    * The password form. No `form-action`: browsers apply it to the redirect that answers the form as
    * well, so `'self'` keeps the visitor from the destination, and naming the destination would give
-   * the secret away. The form has a fixed empty action, `base-uri 'none'` and no script.
+   * the secret away. The form posts to the link itself, with `base-uri 'none'` and no script.
    */
   static PASSWORD_CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'";
 
@@ -41,13 +41,13 @@ ${body}
   }
 
   /**
-   * @param {{ shortUrl: string, error?: string }} v
+   * @param {{ shortUrl: string, action?: string, error?: string }} v  `action`: where the form posts, relative to the page; default the page itself.
    */
   static password(v) {
     const e = PreviewPage.escape;
     return GatePage.#page('Protected link', `<h1>${e(v.shortUrl)} is protected</h1>
 ${v.error ? `<p class="err" role="alert">${e(v.error)}</p>` : ''}
-<form method="post" action="">
+<form method="post" action="${e(v.action ?? '')}">
 <label for="password" class="muted">Password</label>
 <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="200" autofocus>
 <button type="submit">Continue</button>

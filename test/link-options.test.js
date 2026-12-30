@@ -454,6 +454,25 @@ test('SAFE_BROWSING_FAIL_CLOSED: an unreachable reputation API refuses the write
   assert.deepEqual([flagged.statusCode, json(flagged).error.code], [400, 'URL_UNSAFE']);
 });
 
+test('API: the password form of a preview page posts to the link itself and keeps the query', async (t) => {
+  const { app } = await buildApp();
+  t.after(() => app.close());
+  await create(app, { url: 'https://secret.example/doc', slug: 'locked', password: 'hunter22' });
+  const submit = async (/** @type {string} */ page) => {
+    const html = (await app.inject({ url: page, headers: DESKTOP })).body;
+    const action = String(/<form method="post" action="([^"]*)">/.exec(html)?.[1]).replaceAll('&amp;', '&');
+    const target = new URL(action, new URL(page, 'https://s.test/'));
+    return app.inject({ method: 'POST', url: `${target.pathname}${target.search}`, headers: { ...DESKTOP, 'content-type': 'application/x-www-form-urlencoded' }, payload: 'password=hunter22' });
+  };
+  let r = await submit('/locked+');
+  assert.deepEqual([r.statusCode, r.headers.location], [303, 'https://secret.example/doc']);
+  r = await submit('/locked+?utm_source=news&utm_medium=mail');
+  assert.deepEqual([r.statusCode, r.headers.location], [303, 'https://secret.example/doc?utm_source=news&utm_medium=mail']);
+  r = await submit('/locked?utm_source=news');
+  assert.equal(r.headers.location, 'https://secret.example/doc?utm_source=news');
+  assert.doesNotMatch((await app.inject({ url: '/locked+?x="><b>', headers: DESKTOP })).body, /"><b>/, 'the query is escaped');
+});
+
 test('LinkService: prepare() is required for passwords; LinkStore.DEFAULTS describe a plain link', async () => {
   assert.deepEqual(await LinkService.prepare({}), {});
   await assert.rejects(LinkService.prepare({ password: 'abc' }), (e) => e instanceof LinkError && e.code === 'INVALID_PASSWORD');

@@ -3,7 +3,8 @@ import { LinkError } from './errors.js';
 
 /**
  * Optional malicious-URL check against the Google Safe Browsing Lookup API (v4). One request per
- * create or batch (up to 500 URLs). Fail-open by default: when the API cannot be asked (timeout,
+ * 500 URLs, the most the API takes: a batch with targets can hold thousands, so its requests run side
+ * by side within one SAFE_BROWSING_TIMEOUT_MS. Fail-open by default: when the API cannot be asked (timeout,
  * network, quota), the URLs are accepted and the failure is logged, so a third-party outage never
  * stops link creation. With `SAFE_BROWSING_FAIL_CLOSED=true` the same failure refuses the write
  * instead (`503 URL_CHECK_UNAVAILABLE`). `BLOCKED_HOSTS` stays the hard, local block list.
@@ -34,7 +35,7 @@ export class UrlReputation {
   }
 
   /**
-   * @param {string[]} urls  At most MAX_ENTRIES.
+   * @param {string[]} urls  Any number; asked MAX_ENTRIES at a time.
    * @returns {Promise<Map<string, string>>}  url to threat type, only for flagged URLs.
    */
   async check(urls) {
@@ -42,28 +43,47 @@ export class UrlReputation {
     const out = new Map();
     const unique = [...new Set(urls)];
     if (!unique.length) return out;
-    try {
-      const res = await this.fetch(`${this.endpoint}?key=${encodeURIComponent(this.apiKey)}`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          client: { clientId: 'atc-shortlink', clientVersion: '1' },
-          threatInfo: { threatTypes: UrlReputation.THREATS, platformTypes: ['ANY_PLATFORM'], threatEntryTypes: ['URL'], threatEntries: unique.map((url) => ({ url })) },
-        }),
-        signal: AbortSignal.timeout(this.timeoutMs),
-      });
-      if (!res.ok) {
-        await ResponseBody.discard(res);
-        throw new Error(`HTTP ${res.status}`);
-      }
-      const body = /** @type {{ matches?: { threat?: { url?: string }, threatType?: string }[] }} */ (await ResponseBody.json(res));
-      for (const m of body.matches ?? []) if (m.threat?.url) out.set(m.threat.url, m.threatType ?? 'THREAT');
-      this.flagged += out.size;
-    } catch (err) {
+    const signal = AbortSignal.timeout(this.timeoutMs);
+    const parts = Array.from({ length: Math.ceil(unique.length / UrlReputation.MAX_ENTRIES) }, (_, i) => unique.slice(i * UrlReputation.MAX_ENTRIES, (i + 1) * UrlReputation.MAX_ENTRIES));
+    const answers = await Promise.allSettled(parts.map((part) => this.#lookup(part, signal)));
+    let unchecked = 0;
+    /** @type {unknown} */
+    let cause;
+    answers.forEach((a, i) => {
+      if (a.status === 'fulfilled') { for (const [url, threat] of a.value) out.set(url, threat); return; }
       this.failures += 1;
-      this.log.warn({ err: err instanceof Error ? err.message : String(err), urls: unique.length, failClosed: this.failClosed }, this.failClosed ? 'safe browsing check failed; write refused (SAFE_BROWSING_FAIL_CLOSED)' : 'safe browsing check failed; urls accepted unchecked');
+      unchecked += parts[i].length;
+      cause ??= a.reason;
+    });
+    this.flagged += out.size;
+    if (unchecked) {
+      this.log.warn({ err: cause instanceof Error ? cause.message : String(cause), urls: unchecked, failClosed: this.failClosed }, this.failClosed ? 'safe browsing check failed; write refused (SAFE_BROWSING_FAIL_CLOSED)' : 'safe browsing check failed; urls accepted unchecked');
       if (this.failClosed) throw new LinkError('URL_CHECK_UNAVAILABLE', 'the url reputation check is unavailable; try again later');
     }
     return out;
+  }
+
+  /**
+   * One API request.
+   * @param {string[]} urls  At most MAX_ENTRIES.
+   * @param {AbortSignal} signal
+   * @returns {Promise<[string, string][]>}  url and threat type of the flagged ones.
+   */
+  async #lookup(urls, signal) {
+    const res = await this.fetch(`${this.endpoint}?key=${encodeURIComponent(this.apiKey)}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        client: { clientId: 'atc-shortlink', clientVersion: '1' },
+        threatInfo: { threatTypes: UrlReputation.THREATS, platformTypes: ['ANY_PLATFORM'], threatEntryTypes: ['URL'], threatEntries: urls.map((url) => ({ url })) },
+      }),
+      signal,
+    });
+    if (!res.ok) {
+      await ResponseBody.discard(res);
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const body = /** @type {{ matches?: { threat?: { url?: string }, threatType?: string }[] }} */ (await ResponseBody.json(res));
+    return (body.matches ?? []).flatMap((m) => (m.threat?.url ? [/** @type {[string, string]} */ ([m.threat.url, m.threatType ?? 'THREAT'])] : []));
   }
 }

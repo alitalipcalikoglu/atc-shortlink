@@ -19,6 +19,7 @@ shortlink_links{state="inactive"} 22
 shortlink_clicks_total 88120
 shortlink_clicks_last_hour 412
 shortlink_click_rows 1203311
+shortlink_click_rows_dropped_total 0
 shortlink_process_uptime_seconds 86400
 ```
 

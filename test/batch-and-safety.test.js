@@ -108,3 +108,39 @@ test('regression: batch create accepts every field the single create does (utm, 
   assert.equal(unknown.statusCode, 400, 'unknown fields are refused the same way');
   await app.close();
 });
+
+/** Fake Safe Browsing endpoint with the real one's limit: more than 500 entries is a 400. @param {number[]} sizes @param {(n: number) => boolean} [fails] */
+function limitedFetch(sizes, fails = () => false) {
+  const flag = fakeFetch();
+  return /** @type {typeof fetch} */ (async (url, init) => {
+    const n = JSON.parse(String(init?.body)).threatInfo.threatEntries.length;
+    const call = sizes.push(n);
+    return n > 500 || fails(call) ? new Response('{}', { status: 400 }) : flag(url, init);
+  });
+}
+
+test('Safe Browsing: a batch with more than 500 urls (targets included) is checked completely, 500 at a time', async (t) => {
+  const { app, service } = await buildApp();
+  t.after(() => app.close());
+  /** @type {number[]} */
+  const sizes = [];
+  const reputation = new UrlReputation({ apiKey: 'k', timeoutMs: 1000, log: quiet, fetch: limitedFetch(sizes) });
+  service.reputation = reputation;
+  // 300 links with 3 targets each: 1 200 distinct urls, the listed one is a target of the last link.
+  const links = Array.from({ length: 300 }, (_, i) => ({ url: `https://a.example/${i}`, targets: ['tr', 'de', 'fr'].map((lang) => ({ url: `https://${i === 299 && lang === 'fr' ? 'evil' : 'b'}.example/${lang}/${i}`, match: { lang } })) }));
+  const res = await app.inject({ method: 'POST', url: '/v1/links/batch', headers: bearer(RW_KEY), payload: { links } });
+  assert.deepEqual([res.json().created, res.json().failed, res.json().results[299].error?.code], [299, 1, 'URL_UNSAFE']);
+  assert.deepEqual([sizes, reputation.failures, reputation.flagged], [[500, 500, 200], 0, 1]);
+});
+
+test('Safe Browsing: one failed lookup of several leaves only its own urls unchecked; fail-closed refuses the write', async () => {
+  const urls = [...Array.from({ length: 1_000 }, (_, i) => `https://a.example/${i}`), 'https://evil.example/'];
+  /** @type {any[]} */
+  const warned = [];
+  const log = { warn: (/** @type {object} */ o) => { warned.push(o); } };
+  const open = new UrlReputation({ apiKey: 'k', timeoutMs: 1000, log, fetch: limitedFetch([], (call) => call === 1) });
+  assert.deepEqual([...await open.check(urls)], [['https://evil.example/', 'SOCIAL_ENGINEERING']]);
+  assert.deepEqual([open.failures, warned.length, warned[0].urls], [1, 1, 500]);
+  const closed = new UrlReputation({ apiKey: 'k', timeoutMs: 1000, log, failClosed: true, fetch: limitedFetch([], (call) => call === 3) });
+  await assert.rejects(closed.check(urls), { code: 'URL_CHECK_UNAVAILABLE' });
+});
