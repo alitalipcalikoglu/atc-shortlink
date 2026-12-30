@@ -153,10 +153,15 @@ read, so restarting the process (or running a second one) does not change what `
 alert on a rising `dropped`, a `pending` that does not drain or a non-zero `refused_status`.
 
 ## Logging
+
+Request lines name the route (`req.url` is its pattern, with generated ids filled in), never the URL: no query string,
+address, search term or token. Error texts lose credentials, path and query of URLs, e-mail addresses and quoted JSON
+input (service-core `LogFields`).
+
 Same as `atc-flags`: Fastify default request logger, inbound `X-Request-Id` up to 128 characters, `genReqId:
 randomUUID`, so `reqId` is on every log line per
 [OBSERVABILITY.md](../../atc-stack/docs/OBSERVABILITY.md); `req.headers.authorization` redacted. Not
-emitted: `traceId`, `spanId`, `route`/`op` (raw `req.url` only), `durationMs` (Fastify's own
+emitted: `traceId`, `spanId`, `route`/`op` (`req.url` holds the route pattern), `durationMs` (Fastify's own
 `responseTime` field, different name), `upstream`/`upstreamMs` (no proxied upstream calls),
 `service`, `version`. `code` is in every JSON error body but only additionally logged for 500s via
 `request.log.error({ err }, 'unhandled error')`.
