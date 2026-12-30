@@ -1,5 +1,6 @@
 import { ApiKeyAuth as CoreApiKeyAuth } from '@atc-web/atc-service-core/auth';
 import { ConfigError, EnvReader, parseApiKeys, parseAudit, parseTrustProxyHops } from '@atc-web/atc-service-core/config';
+import { HostName } from './domain/host-name.js';
 
 /** @typedef {import('./types.js').ApiKey} ApiKey */
 /** @typedef {import('./types.js').KeyRole} KeyRole */
@@ -70,7 +71,7 @@ export class Config {
 
   /** Host part of the public base URL, lower-case. */
   get publicHost() {
-    return new URL(this.publicBaseUrl).hostname.toLowerCase();
+    return HostName.canonical(new URL(this.publicBaseUrl).hostname);
   }
 
   /**
@@ -111,7 +112,7 @@ export class Config {
       clickRetentionDays: r.integer('CLICK_RETENTION_DAYS', 365, { min: 1 }),
       clickRawDays: r.integer('CLICK_RAW_DAYS', 30, { min: 1 }),
       clickFlushMs: r.integer('CLICK_FLUSH_MS', 1_000, { min: 50, max: 60_000 }),
-      blockedHosts: r.optional('BLOCKED_HOSTS').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean),
+      blockedHosts: Config.#blockedHosts(r.list('BLOCKED_HOSTS')),
       maxUrlLength: r.integer('MAX_URL_LENGTH', 2_048, { min: 64, max: 8_192 }),
       defaultPermanent: r.boolean('DEFAULT_PERMANENT', false),
       safeBrowsingApiKey: r.optional('SAFE_BROWSING_API_KEY') || null,
@@ -143,6 +144,19 @@ export class Config {
       flushMs: r.integer('CLICK_WEBHOOK_FLUSH_MS', 5_000, { min: 200, max: 300_000 }),
       timeoutMs: r.integer('CLICK_WEBHOOK_TIMEOUT_MS', 5_000, { min: 500, max: 30_000 }),
     };
+  }
+
+  /**
+   * Block list entries in the spelling destinations are compared in; one that is no host name would
+   * silently block nothing, so it stops the start.
+   * @param {string[]} entries
+   */
+  static #blockedHosts(entries) {
+    return [...new Set(entries.map((entry) => {
+      const host = HostName.parse(entry);
+      if (host === null) throw new ConfigError(`BLOCKED_HOSTS entry "${entry}" is not a host name (no scheme, port, path or wildcard; subdomains are included)`);
+      return host;
+    }))];
   }
 
   /**

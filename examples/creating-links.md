@@ -48,7 +48,7 @@ Tags are lower-cased, trimmed and de-duplicated: `["Poster","2026"]` is stored a
 
 - Absolute `http://` or `https://` URL, at most `MAX_URL_LENGTH` (2048) characters, no credentials in the URL.
 - Not pointing at the service's own `PUBLIC_BASE_URL` host (redirect loops).
-- Host not in `BLOCKED_HOSTS` (`HOST_BLOCKED`), including subdomains.
+- Host not in `BLOCKED_HOSTS` (`HOST_BLOCKED`), including subdomains and other spellings of the same host (`EVIL.com.`, `evil%2ecom`). The stored url has the host lower-case, in punycode and without a trailing dot, which is also what `dedupe` compares.
 
 The service does not fetch the destination; it does not know whether the page exists.
 

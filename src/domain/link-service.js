@@ -1,3 +1,4 @@
+import { HostName } from './host-name.js';
 import { LinkError } from './errors.js';
 import { LinkRouter } from './link-router.js';
 import { PasswordHasher } from './password-hasher.js';
@@ -449,7 +450,9 @@ export class LinkService {
     }
     if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new LinkError('INVALID_URL', 'url must use http or https');
     if (u.username || u.password) throw new LinkError('INVALID_URL', 'url must not contain credentials');
-    const host = u.hostname.toLowerCase();
+    const host = HostName.canonical(u.hostname);
+    if (host === '') throw new LinkError('INVALID_URL', 'url has no host');
+    if (host !== u.hostname) u.hostname = host; // stored in one spelling too, so dedupe finds it
     if (host === this.options.publicHost || this.hosts.includes(host)) throw new LinkError('INVALID_URL', 'url must not point at this service');
     if (this.options.blockedHosts.some((b) => host === b || host.endsWith(`.${b}`))) throw new LinkError('HOST_BLOCKED', `host "${host}" is not allowed`);
     return u.href;

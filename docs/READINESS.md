@@ -176,7 +176,7 @@ Bearer API keys (`SHORTLINK_API_KEYS=id:secret[:role]`), compared via SHA-256 + 
 (shortlink has no environment concept — one instance, one `PUBLIC_BASE_URL`). No secret rotation
 support: edit `SHORTLINK_API_KEYS` and restart. At the boundary: destination URLs must be absolute
 `http(s)`, without embedded credentials, not the service's own host, not matching `BLOCKED_HOSTS`
-(exact or subdomain); request bodies are schema-validated with unknown fields rejected
+(exact or subdomain, compared without case, IDN or trailing-dot differences); request bodies are schema-validated with unknown fields rejected
 (`removeAdditional: false`). Visitor privacy is part of the security model even though it's not
 authentication: IP + user agent are never stored, only `HMAC(HASH_SECRET, ip + userAgent)`, and
 `HASH_SECRET` itself has no rotation support (rotating it changes every future visitor hash without

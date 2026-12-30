@@ -6,6 +6,7 @@ import Fastify from 'fastify';
 import { AuditClient, AuditMetrics } from '@atc-web/atc-service-core/audit';
 import { createErrorHandler, registerInfo, registerOpenApi, registerProbes, registerRequestContext, requestOptions } from '@atc-web/atc-service-core/fastify';
 import { Idempotency } from '@atc-web/atc-service-core/idempotency';
+import { HostName } from '../domain/host-name.js';
 import { LinkError } from '../domain/errors.js';
 import { LinkRouter } from '../domain/link-router.js';
 import { LinkService } from '../domain/link-service.js';
@@ -246,7 +247,7 @@ export class ShortlinkApi {
     const ua = h['user-agent'];
     const referer = h.referer;
     const country = h['x-geo-country'];
-    const host = request.hostname.toLowerCase();
+    const host = HostName.canonical(request.hostname);
     const q = request.url.indexOf('?');
     return {
       ip: request.ip,

@@ -156,3 +156,15 @@ test('LinkService: tag filter escapes LIKE wildcards; a link deleted between the
   links.hitIfActive = (code, at) => { const ok = hit(code, at); links.remove('racy'); return ok; };
   assert.throws(() => service.follow('racy', { ip: '203.0.113.1', userAgent: 'Mozilla/5.0 (Macintosh) Chrome/130' }, now + 5), (e) => e instanceof LinkError && e.code === 'LINK_NOT_FOUND');
 });
+
+test('LinkService: another spelling of a host does not slip past BLOCKED_HOSTS, the own-host check or dedupe', () => {
+  const { service } = testService({ BLOCKED_HOSTS: 'Evil.example., bücher.example' });
+  const code = (/** @type {string} */ url) => { try { service.create({ url }, 'shop'); return 'created'; } catch (e) { return /** @type {any} */ (e).code; } };
+  for (const url of ['https://evil.example./', 'https://EVIL.example../x', 'https://sub.evil.example./', 'https://evil%2eexample/', 'https://evil。example/', 'https://xn--bcher-kva.example./', 'https://BÜCHER.example/']) assert.equal(code(url), 'HOST_BLOCKED', url);
+  for (const url of ['https://s.test./x', 'https://S.TEST/x', 'https://./']) assert.equal(code(url), 'INVALID_URL', url);
+  assert.throws(() => service.create({ url: 'https://ok.example/', targets: [{ url: 'https://evil.example./' }] }, 'shop'), (/** @type {any} */ e) => e.code === 'HOST_BLOCKED');
+  const first = service.createOrReuse({ url: 'https://ok.example:8443/a' }, 'shop').row;
+  const again = service.createOrReuse({ url: 'https://OK.example.:8443/a', dedupe: true }, 'shop');
+  assert.deepEqual([again.deduplicated, again.row.code], [true, first.code]);
+  assert.equal(service.create({ url: 'https://dotted.example./a' }, 'shop').url, 'https://dotted.example/a');
+});

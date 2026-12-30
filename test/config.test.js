@@ -42,3 +42,9 @@ test('Config: TRUST_PROXY_HOPS counts the proxies in front, a leftover TRUST_PRO
   assert.equal(load({ TRUST_PROXY_HOPS: '2' }).trustProxyHops, 2);
   for (const [name, value] of [['TRUST_PROXY', 'true'], ['TRUST_PROXY', 'false'], ['TRUST_PROXY_HOPS', '11'], ['TRUST_PROXY_HOPS', 'true']]) assert.throws(() => load({ [name]: value }), ConfigError);
 });
+
+test('Config: BLOCKED_HOSTS entries are host names in any spelling', () => {
+  assert.deepEqual(Config.fromEnv(testEnv({ BLOCKED_HOSTS: 'EVIL.example., bücher.example, 10.0.0.1, [::1], evil.example' })).blockedHosts, ['evil.example', 'xn--bcher-kva.example', '10.0.0.1', '[::1]']);
+  for (const entry of ['https://evil.example', 'evil.example/x', 'evil.example:80', '*.evil.example', '.evil.example', 'u@evil.example']) assert.throws(() => Config.fromEnv(testEnv({ BLOCKED_HOSTS: entry })), ConfigError, entry);
+  assert.equal(Config.fromEnv(testEnv({ PUBLIC_BASE_URL: 'https://S.test.' })).publicHost, 's.test');
+});
