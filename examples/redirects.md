@@ -41,4 +41,4 @@ A small self-contained HTML page (no scripts, strict CSP, `noindex`) shows the d
 
 ## Behind a proxy
 
-Set `TRUST_PROXY=true` when nginx or the gateway sits in front, otherwise every visitor appears to come from the proxy's address: statistics collapse to one visitor and the per-address rate limit hits everyone at once.
+Set `TRUST_PROXY_HOPS` to the number of proxies in front when nginx or the gateway sits in front, otherwise every visitor appears to come from the proxy's address: statistics collapse to one visitor and the per-address rate limit hits everyone at once.

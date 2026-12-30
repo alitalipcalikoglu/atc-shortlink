@@ -17,7 +17,7 @@ Ids match `[A-Za-z0-9_-]{1,64}` and are unique; secrets are at least 32 characte
 ## Rate limits
 
 - API: `RATE_LIMIT_MAX` requests per key per minute (default 600).
-- Public side (redirect, preview, QR): `REDIRECT_RATE_LIMIT_MAX` per client address per minute (default 300). Needs `TRUST_PROXY=true` behind a proxy to see real addresses.
+- Public side (redirect, preview, QR): `REDIRECT_RATE_LIMIT_MAX` per client address per minute (default 300). Needs the right `TRUST_PROXY_HOPS` behind a proxy to see real addresses.
 
 Both answer `429 RATE_LIMITED` with the wait time in the message.
 
