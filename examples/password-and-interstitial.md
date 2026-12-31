@@ -31,7 +31,7 @@ cache-control: no-store
 
 A wrong password answers `401` with the form and "Wrong password.". The click is counted only after a correct password; showing the form counts nothing. The preview `$SL/q3+` shows the form too, never the destination; that form posts to `$SL/q3`, so the right password opens the destination.
 
-Attempts are limited per client address **and** link: `PASSWORD_RATE_LIMIT_MAX` (default 10) per 15 minutes, successful ones included, then `429 RATE_LIMITED`.
+Attempts are limited per client address **and** link: `PASSWORD_RATE_LIMIT_MAX` (default 10) per 15 minutes, successful ones included, then `429 RATE_LIMITED` with `Retry-After`. The general limit of the public routes (`REDIRECT_RATE_LIMIT_MAX` per address and minute) applies too, also to codes that do not exist.
 
 Remove the password with `PATCH { "password": null }`.
 

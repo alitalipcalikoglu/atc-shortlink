@@ -60,7 +60,7 @@ Errors are JSON: `{ "error": { "code", "message", "details?" } }`.
 | GET | `/health`, `/ready`, `/v1/info` | none | Liveness; readiness (database, cached 10 s); service identity (version, API version, capabilities, schema version, service-core version, `hosts`: every host a link may be served on, the `PUBLIC_BASE_URL` host first). |
 | GET | `/:code` | none | Redirect (`302`, or `301` when permanent), or the password form / interstitial page. `404` unknown, `410` gone. |
 | HEAD | `/:code` | none | What `GET` would answer, without counting a click or setting a cookie. |
-| POST | `/:code` | none | Password form submit (`password`, urlencoded); `303` to the destination, `401` wrong; `PASSWORD_RATE_LIMIT_MAX` per address and link per 15 min. |
+| POST | `/:code` | none | Password form submit (`password`, urlencoded); `303` to the destination, `401` wrong; `PASSWORD_RATE_LIMIT_MAX` per address and link per 15 min, within `REDIRECT_RATE_LIMIT_MAX`. |
 | GET | `/:code+` | none | Preview page. |
 | GET | `/:code/qr` | none | QR of the short URL, `format=svg|png`, `scale=1..20`, `margin=0..8`. Active links only. |
 | GET | `/robots.txt` | none | Disallow all. |

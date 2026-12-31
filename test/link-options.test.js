@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { PasswordAttempts } from '../src/http/password-attempts.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -267,6 +268,7 @@ test('API: password links answer a script-free form, verify on POST with a rate 
   assert.deepEqual([r.statusCode, r.headers.location, r.headers['cache-control']], [303, 'https://secret.example/doc', 'no-store']);
   assert.equal(json(await app.inject({ url: '/v1/links/locked', headers: bearer(READ_KEY) })).link.clicks, 1, 'only the successful POST counted');
   assert.equal((await app.inject({ method: 'POST', url: '/locked', headers: { ...DESKTOP, 'content-type': 'application/x-www-form-urlencoded' }, payload: 'password=hunter22&extra=1' })).statusCode, 400, 'unknown form fields are refused');
+  assert.equal((await post('password=hunter22')).statusCode, 303, 'the refused form was no attempt');
   r = await post('password=hunter22');
   assert.equal(r.statusCode, 429, 'PASSWORD_RATE_LIMIT_MAX attempts per address and link');
 
@@ -495,4 +497,31 @@ test('regression: a click webhook DNS lookup that outlives CLICK_WEBHOOK_TIMEOUT
   assert.match(warnings[0].err, /^receiver timed out after 150ms resolving the address$/);
   await new Promise((r) => setTimeout(r, 650));
   assert.equal(sent, 0, 'nothing sent after the lookup finally answered');
+});
+
+test('API: password attempts cannot be reset by posting to other codes, and such posts are limited per address', async (t) => {
+  const { app } = await buildApp({ PASSWORD_RATE_LIMIT_MAX: '3', REDIRECT_RATE_LIMIT_MAX: '6000' });
+  t.after(() => app.close());
+  await create(app, { url: 'https://secret.example/doc', slug: 'locked', password: 'hunter22' });
+  const post = (/** @type {string} */ code, remoteAddress = '10.0.0.1') => app.inject({ method: 'POST', url: `/${code}`, remoteAddress, headers: { ...DESKTOP, 'content-type': 'application/x-www-form-urlencoded' }, payload: 'password=wrong' });
+  for (const expected of [401, 401, 401, 429]) assert.equal((await post('locked')).statusCode, expected);
+  for (let i = 0; i < 5100; i++) assert.equal((await post(`junk-${i}`)).statusCode, 404);
+  const again = await post('locked');
+  assert.deepEqual([again.statusCode, json(again).error.code, Number(again.headers['retry-after']) > 0], [429, 'RATE_LIMITED', true]);
+  assert.equal((await post('locked', '10.0.0.2')).statusCode, 401, 'another address has its own attempts');
+  const strict = await buildApp({ REDIRECT_RATE_LIMIT_MAX: '5' });
+  t.after(() => strict.app.close());
+  const codes = [];
+  for (let i = 0; i < 7; i++) codes.push((await strict.app.inject({ method: 'POST', url: `/junk-${i}`, headers: { 'content-type': 'application/x-www-form-urlencoded' }, payload: 'password=wrong' })).statusCode);
+  assert.deepEqual(codes, [404, 404, 404, 404, 404, 429, 429]);
+});
+
+test('PasswordAttempts: the window ends 15 minutes after its first attempt, and old windows are forgotten', () => {
+  let now = 0;
+  const a = new PasswordAttempts({ max: 2, now: () => now });
+  assert.deepEqual([a.take('ip', 'x'), a.take('ip', 'x'), a.take('ip', 'x')], [0, 0, 900]);
+  now = PasswordAttempts.WINDOW_MS - 1000;
+  assert.equal(a.take('ip', 'x'), 1);
+  now += 1000;
+  assert.deepEqual([a.take('ip', 'x'), a.take('ip', 'y')], [0, 0]);
 });

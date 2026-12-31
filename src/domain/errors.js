@@ -23,6 +23,7 @@ export class LinkError extends Error {
     INVALID_RANGE: 400,
     URL_CHECK_UNAVAILABLE: 503,
     FORBIDDEN: 403,
+    RATE_LIMITED: 429,
   };
 
   /**

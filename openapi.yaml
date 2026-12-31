@@ -815,7 +815,8 @@ paths:
       description: |
         The password form posts here (`application/x-www-form-urlencoded`, `password` only, 4 KiB
         body limit). Rate limited per client address and link: `PASSWORD_RATE_LIMIT_MAX` attempts
-        per 15 minutes, successful ones included. A correct password counts the click and answers
+        per 15 minutes, successful ones included; the per-address limit of all public routes applies
+        too. A correct password counts the click and answers
         `303` to the destination (or the interstitial page); a wrong one answers `401` with the
         form again. A link without a password answers `303` to `/{code}`.
       tags: [Redirect]

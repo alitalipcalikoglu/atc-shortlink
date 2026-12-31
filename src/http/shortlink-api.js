@@ -15,6 +15,7 @@ import { QrCode, QrTooLongError } from '../qr/qr-code.js';
 import { ApiKeyAuth } from './api-key-auth.js';
 import { ClickExport } from './click-export.js';
 import { GatePage } from './gate-page.js';
+import { PasswordAttempts } from './password-attempts.js';
 import { PreviewPage } from './preview-page.js';
 import { Schemas } from './schemas.js';
 import { Views } from './views.js';
@@ -36,7 +37,6 @@ export class ShortlinkApi {
   static FORM_BODY_LIMIT = 4096;
   static AB_COOKIE = 'sl_ab';
   static AB_VALUE = /^[a-f0-9]{32}$/;
-  static PASSWORD_WINDOW = '15 minutes';
 
   /**
    * @param {object} deps
@@ -59,6 +59,7 @@ export class ShortlinkApi {
     this.version = version;
     this.logger = logger;
     this.auth = new ApiKeyAuth(config.apiKeys);
+    this.passwordAttempts = new PasswordAttempts({ max: config.passwordRateLimitMax });
     this.views = new Views(config.publicBaseUrl);
   }
 
@@ -418,8 +419,6 @@ export class ShortlinkApi {
     pub.post('/:code', {
       schema: { params: Schemas.publicParams, body: Schemas.passwordForm },
       bodyLimit: ShortlinkApi.FORM_BODY_LIMIT,
-      // Per address and link: guessing one link's password does not use up the budget of another.
-      config: { rateLimit: { max: this.config.passwordRateLimitMax, timeWindow: ShortlinkApi.PASSWORD_WINDOW, keyGenerator: (/** @type {FastifyRequest} */ r) => `${r.ip}|${/** @type {{ code: string }} */ (r.params).code}` } },
     }, async (request, reply) => {
       const { code, preview } = codeOf(request);
       if (preview) throw new LinkError('LINK_NOT_FOUND', 'link not found');
@@ -428,6 +427,11 @@ export class ShortlinkApi {
       const shortUrl = `${this.views.baseOf(row.domain)}/${code}`;
       if (row.password_hash === null) return reply.code(303).header('cache-control', 'no-store').redirect(`/${code}`, 303);
       const { password } = /** @type {{ password: string }} */ (request.body);
+      const retryAfter = this.passwordAttempts.take(request.ip, code);
+      if (retryAfter) {
+        reply.header('retry-after', String(retryAfter));
+        throw new LinkError('RATE_LIMITED', `too many password attempts, retry in ${Math.ceil(retryAfter / 60)} minutes`);
+      }
       if (!(await LinkService.checkPassword(row, password))) return gate(reply, 401, GatePage.password({ shortUrl, error: 'Wrong password.' }));
       return visit(request, reply, code, hit, true);
     });
